@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Search, Plus, Download, MoreHorizontal, Edit2 } from 'lucide-react';
 import styles from './ProductsAdminPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 
 interface Product {
@@ -35,7 +35,7 @@ export function ProductsAdminPage() {
   // Load products from backend on mount
   useEffect(() => {
     // Load settings to know featured products
-    fetch(`${API_BASE_URL}/settings`)
+    adminFetch(`${API_BASE_URL}/settings`)
       .then(res => res.json())
       .then(data => {
         if (data.success && Array.isArray(data.settings?.featuredProductIds)) {
@@ -44,7 +44,7 @@ export function ProductsAdminPage() {
       })
       .catch(err => console.error('Failed to load featured products setting:', err));
 
-    fetch(`${API_BASE_URL}/products`)
+    adminFetch(`${API_BASE_URL}/products`)
       .then(res => res.json())
       .then(data => {
         if (data.success && Array.isArray(data.products)) {
@@ -76,13 +76,17 @@ export function ProductsAdminPage() {
 
     setFeaturedProductIds(updated);
     try {
-      await fetch(`${API_BASE_URL}/settings`, {
+      const res = await adminFetch(`${API_BASE_URL}/settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key: 'featuredProductIds', value: updated })
       });
+      if (!res.ok) {
+        setFeaturedProductIds(featuredProductIds);
+      }
     } catch (err) {
       console.error('Failed to toggle featured setting:', err);
+      setFeaturedProductIds(featuredProductIds);
     }
   };
 
@@ -120,6 +124,7 @@ export function ProductsAdminPage() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (

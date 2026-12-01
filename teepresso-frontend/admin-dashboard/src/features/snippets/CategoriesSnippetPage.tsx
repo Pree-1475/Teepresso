@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Edit2, Trash2, Save, X, GripVertical, ChevronUp, ChevronDown } from 'lucide-react';
 import styles from '../products/ProductsAdminPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 
 interface Category {
@@ -29,7 +29,7 @@ export function CategoriesSnippetPage() {
 
   const fetchCategories = () => {
     setLoading(true);
-    fetch(`${API_BASE_URL}/categories`)
+    adminFetch(`${API_BASE_URL}/categories`)
       .then(res => res.json())
       .then(data => {
         if (data.success && Array.isArray(data.categories)) {
@@ -59,7 +59,7 @@ export function CategoriesSnippetPage() {
         : `${API_BASE_URL}/categories`;
       const method = isEdit ? 'PUT' : 'POST';
 
-      const res = await fetch(url, {
+      const res = await adminFetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: inputName.trim() })
@@ -98,7 +98,7 @@ export function CategoriesSnippetPage() {
     if (!deleteTarget) return;
 
     try {
-      const res = await fetch(`${API_BASE_URL}/categories/${deleteTarget.id}`, {
+      const res = await adminFetch(`${API_BASE_URL}/categories/${deleteTarget.id}`, {
         method: 'DELETE'
       });
       const data = await res.json();
@@ -161,7 +161,7 @@ export function CategoriesSnippetPage() {
   const saveNewOrder = async (orderedList: Category[]) => {
     try {
       const orderedIds = orderedList.map(c => c.id);
-      await fetch(`${API_BASE_URL}/categories/reorder`, {
+      await adminFetch(`${API_BASE_URL}/categories/reorder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ orderedIds })

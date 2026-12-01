@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useCart } from '../context/CartContext';
 import { useStorefront } from '@/common/context/StorefrontContext';
 import styles from './CartDrawer.module.css';
-import { X, ShoppingBag, ArrowRight, Sparkles, Plus, Mic } from 'lucide-react';
+import { X, ShoppingBag, ArrowRight, Sparkles, Mic } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { API_BASE_URL } from '@/common/config/api';
 
@@ -17,14 +17,18 @@ export function CartDrawer() {
 
   useEffect(() => {
     if (!festiveRecommendationProductId) return;
+    let isMounted = true;
     fetch(`${API_BASE_URL}/products/${festiveRecommendationProductId}`)
       .then(r => r.json())
       .then(data => {
-        if (data?.success && data?.product) {
+        if (isMounted && data?.success && data?.product) {
           setRecProduct(data.product);
         }
       })
       .catch(() => null);
+    return () => {
+      isMounted = false;
+    };
   }, [festiveRecommendationProductId]);
 
   if (!isCartDrawerOpen) return null;
@@ -34,20 +38,25 @@ export function CartDrawer() {
     navigate('/checkout');
   };
 
-  const hasKurta = cart.items.some(item => 
-    item.category === 'Kurtas' || 
-    item.productId.includes('kurta') || 
+  const hasKurta = cart.items.some(item =>
+    item.category === 'Kurtas' ||
+    item.productId.includes('kurta') ||
     item.name.toLowerCase().includes('kurta')
   );
 
   const targetRecId = recProduct?.id;
 
-  const hasPagdi = cart.items.some(item => 
-    item.productId === targetRecId || 
+  const hasPagdi = cart.items.some(item =>
+    item.productId === targetRecId ||
     item.name.toLowerCase().includes('pagdi')
   );
 
   const shouldRecommendPagdi = Boolean(hasKurta && !hasPagdi && targetRecId && recProduct);
+
+  const pTitle = recProduct?.name;
+  const pSubheading = recProduct?.shortDesc || recProduct?.name;
+  const pDesc = recProduct?.shortDesc || '';
+  const pImg = recProduct?.image || '';
 
   const handleAddPagdi = () => {
     const pName = recProduct?.name || 'Royal Bandhani Festive Pagdi';
@@ -58,6 +67,7 @@ export function CartDrawer() {
       productId: targetRecId,
       name: pName,
       category: pCat,
+      productImage: pImg || '/images/products/pagdi-mockup.jpg',
       pricePerUnit: pPrice,
       requiresSizes: false,
       requiresColors: true,
@@ -68,7 +78,8 @@ export function CartDrawer() {
           id: `cv_${Date.now()}`,
           color: 'Saffron Yellow',
           colorHex: '#e5c158',
-          sizes: { 'Free Size': 1 }
+          sizes: { 'Free Size': 1 },
+          quantity: 1,
         }
       ],
       artwork: {
@@ -81,19 +92,15 @@ export function CartDrawer() {
     });
   };
 
-  const pTitle = recProduct?.name;
-  const pSubheading = recProduct?.shortDesc || recProduct?.name;
-  const pDesc = recProduct?.shortDesc || '';
-  const pPrice = Number(recProduct?.startingPrice || 0);
-  const pImg = recProduct?.image || '';
+  const totalItemsCount = cart.items.reduce((s, i) => s + (i.totalItemQuantity || 0), 0);
 
   return (
     <>
       <div className={styles.drawerOverlay} onClick={() => setIsCartDrawerOpen(false)} />
       <div className={`${styles.drawerContent} ${isCartDrawerOpen ? styles.drawerContentOpen : ''}`}>
-        
+
         <div className={styles.drawerHeader}>
-          <h2>Your Shopping Cart ({cart.items.reduce((s, i) => s + (i.totalItemQuantity || 1), 0)} items)</h2>
+          <h2>Your Shopping Cart ({totalItemsCount} items)</h2>
           <button className={styles.closeBtn} onClick={() => setIsCartDrawerOpen(false)}>
             <X size={24} />
           </button>
@@ -105,8 +112,8 @@ export function CartDrawer() {
               <ShoppingBag size={48} style={{ marginBottom: '16px', color: '#ccc' }} />
               <h3>Your cart is empty</h3>
               <p>Explore our catalog to add products to your cart.</p>
-              <button 
-                className="btn-primary" 
+              <button
+                className="btn-primary"
                 onClick={() => { setIsCartDrawerOpen(false); navigate('/products'); }}
                 style={{ marginTop: '16px', padding: '8px 20px', cursor: 'pointer' }}
               >
@@ -116,15 +123,20 @@ export function CartDrawer() {
           ) : (
             cart.items.map(item => (
               <div key={item.id} className={styles.cartItem}>
-                <img 
-                  src={item.name.toLowerCase().includes('pagdi') ? pImg : '/images/mockups/tshirt-blank.svg'} 
-                  alt={item.name} 
-                  className={styles.itemImage} 
+                <img
+                  src={
+                    item.productImage ||
+                    (item.name.toLowerCase().includes('pagdi')
+                      ? (pImg || '/images/products/pagdi-mockup.jpg')
+                      : '/images/mockups/tshirt-blank.svg')
+                  }
+                  alt={item.name}
+                  className={styles.itemImage}
                 />
-                
+
                 <div className={styles.itemDetails}>
                   <div className={styles.itemName}>{item.name}</div>
-                  
+
                   {item.colorVariants.map((variant, idx) => (
                     <div key={idx} className={styles.itemMeta} style={{ marginBottom: '6px' }}>
                       <div style={{ fontSize: '12px', fontWeight: 600, color: '#374151' }}>
@@ -133,13 +145,17 @@ export function CartDrawer() {
                           <span style={{ color: '#d97706', marginLeft: '6px' }}>• Pattern: {variant.pattern}</span>
                         )}
                       </div>
-                      
-                      {item.requiresSizes && variant.sizes && (
+
+                      {item.requiresSizes && variant.sizes ? (
                         <div style={{ fontSize: '11px', color: '#6b7280', marginTop: '2px' }}>
                           Sizes: {Object.entries(variant.sizes)
                             .filter(([_, qty]) => (qty || 0) > 0)
                             .map(([sz, qty]) => `${sz} × ${qty}`)
                             .join(', ') || 'Standard'}
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: '11px', color: '#6b7280', marginTop: '2px' }}>
+                          Quantity: {variant.quantity || item.totalItemQuantity} pcs
                         </div>
                       )}
                     </div>
@@ -190,7 +206,7 @@ export function CartDrawer() {
               </div>
 
               {/* Subheading */}
-              <div 
+              <div
                 style={{ fontSize: '11px', fontWeight: 600, color: '#92400e', marginBottom: '8px', cursor: 'pointer' }}
                 onClick={() => { setIsCartDrawerOpen(false); navigate(`/product/${targetRecId}`); }}
               >
@@ -198,15 +214,15 @@ export function CartDrawer() {
               </div>
 
               <div className={styles.recommendationContent} style={{ display: 'flex', gap: '14px', alignItems: 'center' }}>
-                <img 
-                  src={pImg} 
-                  alt={pTitle} 
-                  style={{ width: '64px', height: '64px', objectFit: 'cover', borderRadius: '8px', border: '1px solid #fcd34d', cursor: 'pointer' }} 
+                <img
+                  src={pImg || '/images/products/pagdi-mockup.jpg'}
+                  alt={pTitle}
+                  style={{ width: '64px', height: '64px', objectFit: 'cover', borderRadius: '8px', border: '1px solid #fcd34d', cursor: 'pointer' }}
                   onClick={() => { setIsCartDrawerOpen(false); navigate(`/product/${targetRecId}`); }}
                 />
                 <div className={styles.recommendationInfo} style={{ flex: 1 }}>
                   {/* Product Title */}
-                  <h4 
+                  <h4
                     style={{ margin: 0, fontSize: '14px', color: '#78350f', fontWeight: 800, cursor: 'pointer' }}
                     onClick={() => { setIsCartDrawerOpen(false); navigate(`/product/${targetRecId}`); }}
                   >
@@ -214,9 +230,9 @@ export function CartDrawer() {
                   </h4>
                   {/* Description */}
                   <p style={{ margin: '4px 0 8px 0', fontSize: '11px', color: '#92400e', lineHeight: '1.3' }}>{pDesc}</p>
-                  
+
                   {/* Action Button */}
-                  <button 
+                  <button
                     className={styles.recommendationBtn}
                     onClick={() => { setIsCartDrawerOpen(false); navigate(`/product/${targetRecId}`); }}
                     style={{
@@ -247,7 +263,7 @@ export function CartDrawer() {
               <span className={styles.totalLabel}>Subtotal</span>
               <span className={styles.totalValue}>₹{cart.subtotal.toLocaleString('en-IN')}</span>
             </div>
-            
+
             <button className={styles.checkoutBtn} onClick={handleCheckout}>
               Proceed to Checkout <ArrowRight size={18} />
             </button>

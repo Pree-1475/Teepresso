@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Search, Save, AlertTriangle, Check, RefreshCw, Package, Zap, AlertCircle, CheckCircle2, ArrowUpRight } from 'lucide-react';
 import styles from './ProductsAdminPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 
 interface PriceTier {
@@ -62,7 +62,7 @@ export function StockOverviewPage() {
     try {
       // Fetch colors dictionary
       try {
-        const colRes = await fetch(`${API_BASE_URL}/colors`);
+        const colRes = await adminFetch(`${API_BASE_URL}/colors`);
         const colData = await colRes.json();
         if (colData.success && Array.isArray(colData.colors)) {
           setDbColors(colData.colors);
@@ -73,7 +73,7 @@ export function StockOverviewPage() {
 
       // Fetch categories snippet list
       try {
-        const catRes = await fetch(`${API_BASE_URL}/categories`);
+        const catRes = await adminFetch(`${API_BASE_URL}/categories`);
         const catData = await catRes.json();
         if (catData.success && Array.isArray(catData.categories)) {
           const names = catData.categories.map((c: any) => c.name);
@@ -84,7 +84,7 @@ export function StockOverviewPage() {
       }
 
       // Fetch products list
-      const res = await fetch(`${API_BASE_URL}/products`);
+      const res = await adminFetch(`${API_BASE_URL}/products`);
       const data = await res.json();
       if (data.success && Array.isArray(data.products)) {
         setProducts(data.products);
@@ -122,7 +122,7 @@ export function StockOverviewPage() {
   };
 
   // Save stock for a single product
-  const handleSaveStock = async (p: Product) => {
+  const handleSaveStock = async (p: Product, suppressAlert = false): Promise<boolean> => {
     setSavingId(p.id);
     setSaveSuccessId(null);
 
@@ -132,13 +132,13 @@ export function StockOverviewPage() {
     };
 
     try {
-      const res = await fetch(`${API_BASE_URL}/products/${p.id}`, {
+      const res = await adminFetch(`${API_BASE_URL}/products/${p.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updatedPayload)
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         setSaveSuccessId(p.id);
         setModifiedProductIds(prev => {
           const next = new Set(prev);
@@ -146,12 +146,15 @@ export function StockOverviewPage() {
           return next;
         });
         setTimeout(() => setSaveSuccessId(null), 3000);
+        return true;
       } else {
-        alert(data.message || 'Failed to update stock');
+        if (!suppressAlert) alert(data.message || 'Failed to update stock');
+        return false;
       }
     } catch (err) {
       console.error(err);
-      alert('Error updating stock: network issue');
+      if (!suppressAlert) alert('Error updating stock: network issue');
+      return false;
     } finally {
       setSavingId(null);
     }
@@ -162,15 +165,23 @@ export function StockOverviewPage() {
     if (modifiedProductIds.size === 0) return;
     setSavingAll(true);
     try {
-      const promises = Array.from(modifiedProductIds).map(id => {
-        const p = products.find(item => item.id === id);
-        if (p) return handleSaveStock(p);
-        return Promise.resolve();
-      });
-      await Promise.all(promises);
-      setGlobalSuccessMsg(`Successfully saved stock updates for ${modifiedProductIds.size} items!`);
-      setModifiedProductIds(new Set());
-      setTimeout(() => setGlobalSuccessMsg(null), 4000);
+      const targetIds = Array.from(modifiedProductIds);
+      const results = await Promise.all(
+        targetIds.map(async id => {
+          const p = products.find(item => item.id === id);
+          if (!p) return true;
+          return handleSaveStock(p, true);
+        })
+      );
+      const okCount = results.filter(Boolean).length;
+      const failCount = results.length - okCount;
+      if (failCount === 0) {
+        setGlobalSuccessMsg(`Successfully saved stock updates for ${okCount} items!`);
+        setModifiedProductIds(new Set());
+        setTimeout(() => setGlobalSuccessMsg(null), 4000);
+      } else {
+        alert(`Saved ${okCount} items, but ${failCount} item(s) failed to save. Please retry.`);
+      }
     } catch (err) {
       console.error(err);
       alert('Error performing bulk save operation.');
@@ -267,6 +278,23 @@ export function StockOverviewPage() {
     return vals.some(v => v > 0 && v <= threshold);
   };
 
+  // Helper to enumerate all variant stock keys for a product (covers 1D, 2D, and 3D matrices)
+  const getVariantKeys = (p: Product): string[] => {
+    const cols = p.requiresColors && p.colors?.length ? p.colors : [null];
+    const pats = p.requiresPatterns && p.patterns?.length ? p.patterns : [null];
+    const szs = p.requiresSizes && p.sizes?.length ? p.sizes : [null];
+    const keys: string[] = [];
+    cols.forEach(c => {
+      pats.forEach(pat => {
+        szs.forEach(sz => {
+          const parts = [c, pat, sz].filter(Boolean) as string[];
+          if (parts.length > 0) keys.push(parts.join('_'));
+        });
+      });
+    });
+    return keys;
+  };
+
   // Calculate Metrics dynamically from active variants
   let totalUnits = 0;
   let totalLowStockCount = 0;
@@ -274,44 +302,28 @@ export function StockOverviewPage() {
 
   products.forEach(p => {
     const stockMap = editingSizesStock[p.id] || p.sizesStock || {};
-    
     if (!p.requiresSizes && !p.requiresColors && !p.requiresPatterns) {
       const q = editingStock[p.id] !== undefined ? editingStock[p.id] : (p.stock || 0);
       totalUnits += q;
       if (q === 0) totalOutOfStockCount++;
       else if (q <= 20) totalLowStockCount++;
-    } else if (p.requiresSizes && p.requiresColors && p.colors && p.sizes) {
-      p.colors.forEach(col => {
-        p.sizes!.forEach(sz => {
-          const key3 = `${col}_${sz}`;
-          const q = stockMap[key3] !== undefined ? Number(stockMap[key3]) : 0;
+    } else {
+      const keys = getVariantKeys(p);
+      if (keys.length > 0) {
+        keys.forEach(k => {
+          const q = stockMap[k] !== undefined ? Number(stockMap[k]) : 0;
           totalUnits += q;
           if (q === 0) totalOutOfStockCount++;
           else if (q <= 20) totalLowStockCount++;
         });
-      });
-    } else if (p.requiresColors && p.colors) {
-      p.colors.forEach(col => {
-        const q = stockMap[col] !== undefined ? Number(stockMap[col]) : 0;
-        totalUnits += q;
-        if (q === 0) totalOutOfStockCount++;
-        else if (q <= 20) totalLowStockCount++;
-      });
-    } else if (p.requiresSizes && p.sizes) {
-      p.sizes!.forEach(sz => {
-        const q = stockMap[sz] !== undefined ? Number(stockMap[sz]) : 0;
-        totalUnits += q;
-        if (q === 0) totalOutOfStockCount++;
-        else if (q <= 20) totalLowStockCount++;
-      });
-    } else {
-      const vals = Object.values(stockMap);
-      vals.forEach(v => {
-        const q = Number(v || 0);
-        totalUnits += q;
-        if (q === 0) totalOutOfStockCount++;
-        else if (q <= 20) totalLowStockCount++;
-      });
+      } else {
+        Object.values(stockMap).forEach(v => {
+          const q = Number(v || 0);
+          totalUnits += q;
+          if (q === 0) totalOutOfStockCount++;
+          else if (q <= 20) totalLowStockCount++;
+        });
+      }
     }
   });
 
@@ -576,7 +588,7 @@ export function StockOverviewPage() {
 
                     {/* Stock Grid Breakdown */}
                     <td>
-                      {!p.requiresSizes && !p.requiresColors ? (
+                      {!p.requiresSizes && !p.requiresColors && !p.requiresPatterns ? (
                         // Flat stock input
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                           <input

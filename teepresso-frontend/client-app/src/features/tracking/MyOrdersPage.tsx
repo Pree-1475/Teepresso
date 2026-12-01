@@ -1,10 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '@/features/auth/context/AuthContext';
-import { PackageCheck, Clock, CheckCircle2, ShoppingBag, Eye, Mic } from 'lucide-react';
+import { PackageCheck, Clock, CheckCircle2, ShoppingBag, Mic } from 'lucide-react';
 import { Button } from '@/common/components/ui/Button/Button';
 import styles from './track-order.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, customerFetch } from '@/common/config/api';
 
 interface LiveOrder {
   id: string;
@@ -31,36 +31,18 @@ export function MyOrdersPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (isAuthenticated && user) {
-      fetchLiveOrders();
-    } else {
-      setLoading(false);
-    }
-  }, [isAuthenticated, user]);
-
-  const fetchLiveOrders = async () => {
+  const fetchLiveOrders = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/orders`);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.orders)) {
-        // Filter orders by user email or phone if available, or fallback to returning all user orders
-        const userEmail = user?.email?.toLowerCase();
-        const userPhone = user?.phone;
-
-        let userOrders = data.orders.filter((o: LiveOrder) => {
-          if (!userEmail) return true;
-          return (o.email && o.email.toLowerCase() === userEmail) || (o.phone && o.phone === userPhone);
-        });
-
-        // Fallback: If user has no specific filtered orders, show general customer orders for instant demo
-        if (userOrders.length === 0 && data.orders.length > 0) {
-          userOrders = data.orders;
-        }
-
-        setOrders(userOrders);
+      const res = await customerFetch(`${API_BASE_URL}/orders/my`);
+      if (res.status === 401) {
+        setOrders([]);
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && Array.isArray(data.orders)) {
+        setOrders(data.orders);
       } else {
         setError(data.message || 'Failed to load orders');
       }
@@ -70,28 +52,40 @@ export function MyOrdersPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (isAuthenticated && user?.token) {
+      fetchLiveOrders();
+    } else {
+      setOrders([]);
+      setError(null);
+      setLoading(false);
+    }
+  }, [isAuthenticated, user?.token, fetchLiveOrders]);
+
+  const hasValidSession = Boolean(isAuthenticated && user?.token);
 
   return (
     <div className={styles.pageContainer}>
       <div className="container" style={{ maxWidth: '850px', margin: '0 auto' }}>
-        
+
         {/* Header */}
         <div className={styles.heroHeader} style={{ textAlign: 'left', alignItems: 'flex-start', marginBottom: '24px' }}>
           <h1 className={styles.heroTitle} style={{ fontSize: '2rem' }}>
             My Orders
           </h1>
           <p className={styles.heroDesc} style={{ textAlign: 'left' }}>
-            {user ? `Welcome back, ${user.name}! Track and manage your custom apparel orders below.` : 'View and manage all your past and current Teepresso orders.'}
+            {hasValidSession && user ? `Welcome back, ${user.name}! Track and manage your custom apparel orders below.` : 'View and manage all your past and current Teepresso orders.'}
           </p>
         </div>
 
-        {!isAuthenticated ? (
+        {!hasValidSession ? (
           <div className={styles.searchCard} style={{ textAlign: 'center', padding: '48px 24px' }}>
             <PackageCheck size={48} color="#d1d5db" style={{ margin: '0 auto 16px auto' }} />
             <h2 style={{ marginBottom: '8px', fontFamily: 'var(--font-heading)', color: '#1a1a1a' }}>Sign in to view orders</h2>
             <p style={{ color: '#6b7280', marginBottom: '24px', fontSize: '0.95rem' }}>You need to be logged into your Teepresso customer account to view your order history.</p>
-            <Link to="/login">
+            <Link to="/login?redirect=/my-orders">
               <Button variant="primary" size="md">Sign In To Account</Button>
             </Link>
           </div>
@@ -119,7 +113,7 @@ export function MyOrdersPage() {
               const isDelivered = order.currentStage === 'Delivered';
               return (
                 <div key={order.id} className={styles.orderMetaCard} style={{ border: '1px solid #eaeaea', borderRadius: '12px', padding: '20px', backgroundColor: '#ffffff' }}>
-                  
+
                   {/* Top Meta Row */}
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px' }}>
                     <div>

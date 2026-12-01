@@ -281,3 +281,53 @@
 .submitBtn:hover {
   background-color: var(--color-brand-hover);
 }
+
+.receiptPrintArea {
+  position: relative;
+}
+
+.noPrint {
+  display: initial;
+}
+
+@media print {
+  :global(html),
+  :global(body) {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  :global(body *) {
+    visibility: hidden !important;
+  }
+
+  .receiptPrintArea,
+  .receiptPrintArea * {
+    visibility: visible !important;
+  }
+
+  .receiptPrintArea {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 20px !important;
+    margin: 0 !important;
+  }
+
+  .receiptPrintArea * {
+    color: #111827 !important;
+    background: transparent !important;
+    border-color: #d1d5db !important;
+  }
+
+  .noPrint {
+    display: none !important;
+  }
+}

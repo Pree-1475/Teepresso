@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { optionalAuth, requireAuth, requireRole } from '../../../config/auth.js';
 import {
   getSettingsController,
   updateSettingsController
@@ -6,7 +7,7 @@ import {
 
 const router = Router();
 
-router.get('/', getSettingsController);
-router.post('/', updateSettingsController);
+router.get('/', optionalAuth, getSettingsController);
+router.post('/', requireAuth, requireRole('admin', 'manager'), updateSettingsController);
 
 export default router;

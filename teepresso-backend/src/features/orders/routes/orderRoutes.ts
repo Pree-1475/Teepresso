@@ -1,6 +1,8 @@
 import { Router } from 'express';
+import { optionalAuth, requireAuth, requireRole } from '../../../config/auth.js';
 import {
   getOrdersController,
+  getMyOrdersController,
   trackOrderController,
   createOrderController,
   createOfflineOrderController,
@@ -15,16 +17,17 @@ import {
 
 const router = Router();
 
-router.get('/', getOrdersController);
-router.get('/track', trackOrderController);
-router.post('/create', createOrderController);
-router.post('/offline', createOfflineOrderController);
-router.post('/upload-voice', uploadVoiceNoteController);
-router.get('/:id/payment-qr', collectQRPaymentController);
-router.post('/:id/confirm-payment', confirmOfflinePaymentController);
-router.put('/:id/stage', updateOrderStageController);
-router.put('/:id/mockup', updateOrderMockupController);
-router.put('/:id/dispatch', updateDispatchController);
-router.put('/:id', updateOrderFullController);
+router.get('/', requireAuth, requireRole('admin', 'manager', 'editor'), getOrdersController);
+router.get('/my', requireAuth, getMyOrdersController);
+router.get('/track', optionalAuth, trackOrderController);
+router.post('/create', requireAuth, createOrderController);
+router.post('/upload-voice', requireAuth, uploadVoiceNoteController);
+router.post('/offline', requireAuth, requireRole('admin', 'manager'), createOfflineOrderController);
+router.get('/:id/payment-qr', requireAuth, requireRole('admin', 'manager'), collectQRPaymentController);
+router.post('/:id/confirm-payment', requireAuth, requireRole('admin', 'manager'), confirmOfflinePaymentController);
+router.put('/:id/stage', requireAuth, requireRole('admin', 'manager'), updateOrderStageController);
+router.put('/:id/mockup', optionalAuth, updateOrderMockupController);
+router.put('/:id/dispatch', requireAuth, requireRole('admin', 'manager'), updateDispatchController);
+router.put('/:id', requireAuth, requireRole('admin', 'manager', 'editor'), updateOrderFullController);
 
 export default router;

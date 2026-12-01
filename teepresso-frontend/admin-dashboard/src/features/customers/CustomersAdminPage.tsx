@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Mail, Phone, Search, Download, Plus, MoreHorizontal, X, User, Building } from 'lucide-react';
 import styles from './CustomersAdminPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 
 interface CustomerItem {
@@ -24,7 +24,7 @@ export function CustomersAdminPage() {
 
   // Load live customer database from backend
   useEffect(() => {
-    fetch(`${API_BASE_URL}/customers`)
+    adminFetch(`${API_BASE_URL}/customers`)
       .then(res => res.json())
       .then(data => {
         if (data.success && Array.isArray(data.customers)) {
@@ -68,27 +68,49 @@ export function CustomersAdminPage() {
     setShowModal(true);
   };
 
-  const handleFormSubmit = (e: React.FormEvent) => {
+  const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.name.trim() || !formData.email.trim() || !formData.orgName.trim()) {
       setFormError('Please fill in all required fields (Name, Email, Organization).');
       return;
     }
 
-    const newCustomer: CustomerItem = {
-      id: `c_${Date.now()}`,
-      name: formData.name.trim(),
-      email: formData.email.trim(),
-      phone: formData.phone.trim() || 'N/A',
-      orgName: formData.orgName.trim(),
-      orgType: formData.orgType,
-      totalOrders: Number(formData.totalOrders || 0),
-      totalSpent: Number(formData.totalSpent || 0),
-      lastOrderDate: 'Just Now',
-    };
+    setFormError('');
+    try {
+      const res = await adminFetch(`${API_BASE_URL}/customers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: formData.name.trim(),
+          email: formData.email.trim(),
+          phone: formData.phone.trim(),
+          orgName: formData.orgName.trim(),
+          orgType: formData.orgType,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success || !data.customer) {
+        setFormError(data.message || `Failed to create customer (${res.status})`);
+        return;
+      }
 
-    setCustomers([newCustomer, ...customers]);
-    setShowModal(false);
+      const created: CustomerItem = {
+        id: data.customer.id,
+        name: data.customer.name || formData.name.trim(),
+        email: data.customer.email || formData.email.trim(),
+        phone: data.customer.phone || formData.phone.trim() || 'N/A',
+        orgName: data.customer.orgName || formData.orgName.trim(),
+        orgType: data.customer.orgType || formData.orgType,
+        totalOrders: Number(data.customer.totalOrders ?? formData.totalOrders ?? 0),
+        totalSpent: Number(data.customer.totalSpent ?? formData.totalSpent ?? 0),
+        lastOrderDate: data.customer.lastOrderDate || 'Just Now',
+      };
+
+      setCustomers([created, ...customers]);
+      setShowModal(false);
+    } catch (err: any) {
+      setFormError(err?.message || 'Network error while saving customer.');
+    }
   };
 
   const handleExportCSV = () => {

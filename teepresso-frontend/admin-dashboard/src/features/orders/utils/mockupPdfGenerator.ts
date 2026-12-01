@@ -25,8 +25,8 @@ export const PLACEMENT_REGIONS: Record<string, PlacementRegion> = {
   right_chest:  { view: 'front', xPct: 38, yPct: 34, wPct: 18, hPct: 18, label: 'Right Chest' },
   full_front:   { view: 'front', xPct: 50, yPct: 48, wPct: 44, hPct: 44, label: 'Full Front' },
   back:         { view: 'back',  xPct: 50, yPct: 44, wPct: 36, hPct: 36, label: 'Back' },
-  left_sleeve:  { view: 'left',  xPct: 55, yPct: 36, wPct: 18, hPct: 18, label: 'Left Sleeve' },
-  right_sleeve: { view: 'right', xPct: 45, yPct: 36, wPct: 18, hPct: 18, label: 'Right Sleeve' },
+  left_sleeve:  { view: 'left',  xPct: 50, yPct: 36, wPct: 18, hPct: 18, label: 'Left Sleeve' },
+  right_sleeve: { view: 'right', xPct: 50, yPct: 36, wPct: 18, hPct: 18, label: 'Right Sleeve' },
 };
 
 export const GARMENT_VIEWS: { key: GarmentView; label: string; asset: string }[] = [
@@ -47,6 +47,34 @@ const BRAND_COLOURS: { name: string; hex: string; filter: string }[] = [
   { name: 'Purple', hex: '#5C2D91', filter: 'sepia(1) saturate(3.5) hue-rotate(225deg) brightness(0.48)' },
 ];
 
+export function normalizeHexColor(val?: string): string | null {
+  if (!val) return null;
+  const trimmed = val.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toUpperCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const r = trimmed[1];
+    const g = trimmed[2];
+    const b = trimmed[3];
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+  }
+  return null;
+}
+
+/**
+ * Resolves a garment color name or hex into a normalized #RRGGBB hex string.
+ * Falls back to BRAND_COLOURS when only a color name is known.
+ */
+export function resolveFabricHex(colorName?: string, colorHex?: string): string | null {
+  const directHex = normalizeHexColor(colorHex) || normalizeHexColor(colorName);
+  if (directHex) return directHex;
+
+  const name = (colorName || '').toLowerCase().trim();
+  if (!name || name === 'default' || name === 'white') return null;
+
+  const match = BRAND_COLOURS.find((c) => c.name.toLowerCase() === name);
+  return match ? match.hex.toUpperCase() : null;
+}
+
 export function getFabricFilter(colorName?: string, colorHex?: string): string {
   const hex = (colorHex || '').toLowerCase().trim();
   const name = (colorName || '').toLowerCase().trim();
@@ -59,15 +87,53 @@ export function getFabricFilter(colorName?: string, colorHex?: string): string {
   return 'none';
 }
 
+function drawTintedGarment(
+  ctx: CanvasRenderingContext2D,
+  garmentImg: HTMLImageElement,
+  size: number,
+  tintHex: string | null
+): void {
+  ctx.drawImage(garmentImg, 0, 0, size, size);
+
+  if (!tintHex || tintHex === '#FFFFFF') return;
+
+  // Offscreen alpha-masked multiply tinting (avoids ctx.filter inconsistencies in Safari)
+  const tintCanvas = document.createElement('canvas');
+  tintCanvas.width = size;
+  tintCanvas.height = size;
+  const tintCtx = tintCanvas.getContext('2d');
+  if (!tintCtx) return;
+
+  tintCtx.drawImage(garmentImg, 0, 0, size, size);
+  tintCtx.globalCompositeOperation = 'source-in';
+  tintCtx.fillStyle = tintHex;
+  tintCtx.fillRect(0, 0, size, size);
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.drawImage(tintCanvas, 0, 0, size, size);
+  ctx.restore();
+}
+
 async function loadImageElement(src: string): Promise<HTMLImageElement> {
+  const isDataOrBlob = src.startsWith('data:') || src.startsWith('blob:');
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (!isDataOrBlob) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => resolve(img);
     img.onerror = async () => {
+      if (isDataOrBlob) {
+        reject(new Error('Failed to load inline image source'));
+        return;
+      }
       // Fallback: try fetching as blob to bypass strict CORS image tainting when possible
       try {
         const res = await fetch(src);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} loading image`);
+        }
         const blob = await res.blob();
         const objUrl = URL.createObjectURL(blob);
         const retryImg = new Image();
@@ -88,8 +154,27 @@ async function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
+export function formatSizesSummary(
+  sizes?: Record<string, number> | string[] | string,
+  fallbackSize?: string
+): string {
+  if (sizes && typeof sizes === 'object' && !Array.isArray(sizes)) {
+    const entries = Object.entries(sizes).filter(([, qty]) => Number(qty) > 0);
+    if (entries.length > 0) {
+      return entries.map(([sz, qty]) => `${sz}: ${qty}`).join(', ');
+    }
+  }
+  if (Array.isArray(sizes) && sizes.length > 0) {
+    return sizes.join(', ');
+  }
+  if (typeof sizes === 'string' && sizes.trim()) {
+    return sizes.trim();
+  }
+  return fallbackSize || 'Standard';
+}
+
 /**
- * Composites a single garment side (base T-shirt + fabric tint + placed artworks)
+ * Composites a single garment side (base T-shirt + dynamic hex fabric tint + placed artworks)
  * onto a 900x900 canvas and returns a PNG data URL.
  */
 export async function renderGarmentSideToDataUrl(
@@ -114,15 +199,11 @@ export async function renderGarmentSideToDataUrl(
   ctx.lineWidth = 4;
   ctx.strokeRect(2, 2, size - 4, size - 4);
 
-  // 1. Draw base garment PNG with fabric color filter
+  // 1. Draw base garment PNG with dynamic offscreen multiply fabric tint
   const viewMeta = GARMENT_VIEWS.find((v) => v.key === view)!;
   const garmentImg = await loadImageElement(viewMeta.asset);
-  const filter = getFabricFilter(colorName, colorHex);
-
-  ctx.save();
-  ctx.filter = filter;
-  ctx.drawImage(garmentImg, 0, 0, size, size);
-  ctx.restore();
+  const tintHex = resolveFabricHex(colorName, colorHex);
+  drawTintedGarment(ctx, garmentImg, size, tintHex);
 
   // 2. Draw all artworks assigned to this view
   for (const [key, placementData] of Object.entries(placements || {})) {
@@ -135,8 +216,8 @@ export async function renderGarmentSideToDataUrl(
 
       const boxW = (region.wPct / 100) * size;
       const boxH = (region.hPct / 100) * size;
-      const offsetX = ((Number(placementData.x) || 0) / 100) * size;
-      const offsetY = ((Number(placementData.y) || 0) / 100) * size;
+      const offsetX = ((Number(placementData.x) || 0) / 100) * boxW;
+      const offsetY = ((Number(placementData.y) || 0) / 100) * boxH;
       const centerX = (region.xPct / 100) * size + offsetX;
       const centerY = (region.yPct / 100) * size + offsetY;
       const scale = Number(placementData.scale) || 1;
@@ -148,7 +229,9 @@ export async function renderGarmentSideToDataUrl(
       ctx.scale(scale, scale);
 
       // Preserve aspect ratio (object-fit: contain) inside boxW x boxH
-      const imgAspect = artImg.width / (artImg.height || 1);
+      const imgAspect =
+        (artImg.naturalWidth || artImg.width || 1) /
+        (artImg.naturalHeight || artImg.height || 1);
       const boxAspect = boxW / boxH;
       let drawW = boxW;
       let drawH = boxH;
@@ -175,6 +258,7 @@ export interface PdfOrderMeta {
   phone?: string;
   orgName?: string;
   orgType?: string;
+  deliveryAddress?: string;
   orderDate?: string;
   estimatedDelivery?: string;
   totalAmount?: number;
@@ -183,6 +267,7 @@ export interface PdfOrderMeta {
   color?: string;
   colorHex?: string;
   size?: string;
+  sizes?: Record<string, number> | string[] | string;
   totalPieces?: number;
   notes?: string;
   placements: Record<string, any>;
@@ -198,57 +283,61 @@ export async function generateOrderMockupPdf(meta: PdfOrderMeta): Promise<void> 
 
   // Header Banner
   doc.setFillColor(72, 39, 25); // #482719 Espresso
-  doc.rect(0, 0, pageW, 22, 'F');
+  doc.rect(0, 0, pageW, 21, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
-  doc.text('TEEPRESSO — PRODUCTION MOCKUP SHEET', 14, 10);
+  doc.text('TEEPRESSO — PRODUCTION MOCKUP SHEET', 14, 9.5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.text(
     `Order ID: ${meta.orderId}   |   Placed: ${meta.orderDate || '-'}   |   Est. Delivery: ${meta.estimatedDelivery || '-'}`,
     14,
-    17
+    16.5
   );
 
   // Two-Column Customer & Order Details Box
   doc.setFillColor(250, 247, 243);
   doc.setDrawColor(230, 223, 215);
-  doc.roundedRect(14, 26, pageW - 28, 30, 2, 2, 'FD');
+  doc.roundedRect(14, 24, pageW - 28, 38, 2, 2, 'FD');
 
   // Vertical divider inside metadata box
   doc.setDrawColor(225, 217, 208);
-  doc.line(pageW / 2 + 2, 29, pageW / 2 + 2, 53);
+  doc.line(pageW / 2 + 2, 27, pageW / 2 + 2, 59);
 
   // Left Column: Customer Details
   doc.setTextColor(72, 39, 25);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.text('CUSTOMER DETAILS', 18, 31.5);
+  doc.text('CUSTOMER DETAILS', 18, 29.5);
 
   doc.setTextColor(40, 30, 25);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.text(`Name: ${meta.customerName || 'N/A'}`, 18, 37);
-  doc.text(`Phone: ${meta.phone || 'N/A'}`, 18, 42);
-  doc.text(`Email: ${meta.email || 'N/A'}`, 18, 47);
-  doc.text(`Org: ${meta.orgName || 'Individual'} (${meta.orgType || 'Online'})`, 18, 52);
+  doc.setFontSize(8.2);
+  doc.text(`Name: ${meta.customerName || 'N/A'}`, 18, 34.5, { maxWidth: 85 });
+  doc.text(`Phone: ${meta.phone || 'N/A'}`, 18, 39, { maxWidth: 85 });
+  doc.text(`Email: ${meta.email || 'N/A'}`, 18, 43.5, { maxWidth: 85 });
+  doc.text(`Org: ${meta.orgName || 'Individual'} (${meta.orgType || 'Online'})`, 18, 48, { maxWidth: 85 });
+  doc.text(`Delivery: ${meta.deliveryAddress || 'N/A'}`, 18, 52.5, { maxWidth: 85 });
 
   // Right Column: Order Specifications
   const rightX = pageW / 2 + 6;
   doc.setTextColor(72, 39, 25);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.text('ORDER SPECIFICATIONS', rightX, 31.5);
+  doc.text('ORDER SPECIFICATIONS', rightX, 29.5);
+
+  const sizeDisplay = formatSizesSummary(meta.sizes, meta.size);
+  const colorDisplay = meta.color || meta.colorHex || 'White';
+  const amountStr = meta.totalAmount != null ? `Rs. ${Number(meta.totalAmount).toLocaleString('en-IN')}` : '-';
 
   doc.setTextColor(40, 30, 25);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.text(`Product: ${meta.productName}`, rightX, 37, { maxWidth: 85 });
-  doc.text(`Color: ${meta.color || 'White'}   |   Size: ${meta.size || 'Standard'}`, rightX, 42);
-  doc.text(`Quantity: ${meta.totalPieces || 1} pcs`, rightX, 47);
-  const amountStr = meta.totalAmount != null ? `Rs. ${Number(meta.totalAmount).toLocaleString('en-IN')}` : '-';
-  doc.text(`Amount: ${amountStr}   |   Payment: ${meta.paymentStatus || 'Pending'}`, rightX, 52);
+  doc.setFontSize(8.2);
+  doc.text(`Product: ${meta.productName}`, rightX, 34.5, { maxWidth: 85 });
+  doc.text(`Color: ${colorDisplay}   |   Qty: ${meta.totalPieces || 1} pcs`, rightX, 39, { maxWidth: 85 });
+  doc.text(`Amount: ${amountStr}   |   Payment: ${meta.paymentStatus || 'Pending'}`, rightX, 43.5, { maxWidth: 85 });
+  doc.text(`Sizes: ${sizeDisplay}`, rightX, 48, { maxWidth: 85 });
 
   // Render all 4 views in parallel
   const renderedViews = await Promise.all(
@@ -279,12 +368,12 @@ export async function generateOrderMockupPdf(meta: PdfOrderMeta): Promise<void> 
   );
 
   // 2x2 Grid Layout
-  const cardW = 84;
-  const cardH = 84;
+  const cardW = 82;
+  const cardH = 82;
   const startX = 14;
-  const startY = 61;
-  const gapX = 14;
-  const gapY = 17;
+  const startY = 66;
+  const gapX = 18;
+  const gapY = 16;
 
   renderedViews.forEach((rv, idx) => {
     const col = idx % 2;
@@ -321,21 +410,53 @@ export async function generateOrderMockupPdf(meta: PdfOrderMeta): Promise<void> 
   doc.save(`${meta.orderId}_Mockup_AllSides.pdf`);
 }
 
+function triggerBlobDownload(blob: Blob, filenameWithExt: string): void {
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filenameWithExt;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+}
+
 /**
  * Downloads a single raw customer artwork image directly.
  */
 export async function downloadRawArtwork(url: string, filename: string): Promise<void> {
   const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch artwork (HTTP ${res.status})`);
+  }
   const blob = await res.blob();
-  const ext = blob.type.includes('svg')
-    ? 'svg'
-    : blob.type.split('/')[1]?.split(';')[0] || 'png';
-  const objUrl = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = objUrl;
-  a.download = `${filename}.${ext}`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(objUrl);
+  const mime = (blob.type || '').toLowerCase();
+  let ext = 'png';
+  if (mime.includes('svg')) {
+    ext = 'svg';
+  } else if (mime.startsWith('image/')) {
+    const sub = mime.split('/')[1]?.split(';')[0]?.trim();
+    if (sub) ext = sub;
+  }
+  triggerBlobDownload(blob, `${filename}.${ext}`);
+}
+
+/**
+ * Downloads a customer audio voice note as a local file via Blob fetch.
+ */
+export async function downloadAudioFile(url: string, filename: string): Promise<void> {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch audio file (HTTP ${res.status})`);
+  }
+  const blob = await res.blob();
+  const mime = (blob.type || '').toLowerCase();
+  let ext = 'webm';
+  if (mime.startsWith('audio/')) {
+    const sub = mime.split('/')[1]?.split(';')[0]?.trim();
+    if (sub === 'mpeg') ext = 'mp3';
+    else if (sub === 'x-wav' || sub === 'wav') ext = 'wav';
+    else if (sub) ext = sub;
+  }
+  triggerBlobDownload(blob, `${filename}.${ext}`);
 }

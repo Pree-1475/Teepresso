@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { requireAuth, requireRole } from '../../../config/auth.js';
 import {
   getSizesController,
   createSizeController,
@@ -10,9 +11,9 @@ import {
 const router = Router();
 
 router.get('/', getSizesController);
-router.post('/', createSizeController);
-router.post('/reorder', reorderSizesController);
-router.put('/:id', updateSizeController);
-router.delete('/:id', deleteSizeController);
+router.post('/', requireAuth, requireRole('admin', 'manager', 'editor'), createSizeController);
+router.post('/reorder', requireAuth, requireRole('admin', 'manager', 'editor'), reorderSizesController);
+router.put('/:id', requireAuth, requireRole('admin', 'manager', 'editor'), updateSizeController);
+router.delete('/:id', requireAuth, requireRole('admin', 'manager', 'editor'), deleteSizeController);
 
 export default router;

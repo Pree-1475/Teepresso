@@ -1,9 +1,9 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import { useStorefront } from '@/common/context/StorefrontContext';
-import { useCart, SizeQtyMap, ArtworkData } from '@/features/cart/context/CartContext';
+import { useCart, SizeQtyMap, ArtworkData, PlacementArtworkData } from '@/features/cart/context/CartContext';
 import styles from './ProductPage.module.css';
 import {
   UploadCloud, Type, Smile, LayoutGrid, ChevronRight,
@@ -118,12 +118,70 @@ const STATIC_ACCORDIONS = [
 ];
 
 /* ============================================================
+   HELPERS FOR PLACEMENT HISTORY & AUDIO
+   ============================================================ */
+type PlacementsMap = Record<string, PlacementArtworkData>;
+
+interface PlacementHistory {
+  entries: PlacementsMap[];
+  index: number;
+}
+
+const MAX_PLACEMENT_HISTORY = 30;
+
+function createEmptyArtwork(): ArtworkData {
+  return {
+    file: null,
+    previewUrl: '',
+    mode: 'none',
+    instructions: '',
+    placements: {},
+  };
+}
+
+function clonePlacements(placements: PlacementsMap): PlacementsMap {
+  return Object.fromEntries(
+    Object.entries(placements || {}).map(([k, p]) => [k, { ...p }])
+  );
+}
+
+function arePlacementsEqual(a: PlacementsMap, b: PlacementsMap): boolean {
+  const keysA = Object.keys(a || {});
+  const keysB = Object.keys(b || {});
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    const pa = a[key];
+    const pb = b[key];
+    if (!pb) return false;
+    if (
+      pa.previewUrl !== pb.previewUrl ||
+      pa.x !== pb.x ||
+      pa.y !== pb.y ||
+      pa.scale !== pb.scale ||
+      pa.rotation !== pb.rotation
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function pickSupportedAudioMimeType(): string | undefined {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return undefined;
+  }
+  const candidates = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg'];
+  return candidates.find(type => MediaRecorder.isTypeSupported(type));
+}
+
+/* ============================================================
    MAIN PRODUCT CUSTOMIZATION STUDIO COMPONENT
    ============================================================ */
 export function ProductPage() {
   const { contactPhone } = useStorefront();
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const { addToCart } = useCart();
 
   /* — Product data — */
@@ -137,11 +195,14 @@ export function ProductPage() {
 
   /* — Studio Customization State (Source of Truth) — */
   const [workflowTab, setWorkflowTab] = useState<'design' | 'product'>(
-    () => (new URLSearchParams(window.location.search).get('tab') === 'design' ? 'design' : 'product')
+    () => (new URLSearchParams(location.search).get('tab') === 'design' ? 'design' : 'product')
   );
   const [activeView, setActiveView] = useState<GarmentView>('front');
   const [activeColour, setActiveColour] = useState<string>('#FFFFFF');
   const [activeColourName, setActiveColourName] = useState<string>('White');
+  const activeColourRef = useRef<string>(activeColour);
+  activeColourRef.current = activeColour;
+  const prevProductIdRef = useRef<string | null>(null);
   const [zoomLevel, setZoomLevel] = useState<number>(100);
 
   /* — Uploads & Artwork State — */
@@ -149,40 +210,31 @@ export function ProductPage() {
   const [activeDesignId, setActiveDesignId] = useState<string>('sample-wave');
   const [selectedPlacement, setSelectedPlacement] = useState<Placement>('centre_chest');
 
-  const [artwork, setArtwork] = useState<ArtworkData>({
-    file: null,
-    previewUrl: '/images/ui/great-wave.png',
-    mode: 'has_design',
-    instructions: '',
-    placements: {
-      centre_chest: {
-        placementId: 'centre_chest',
-        file: null,
-        previewUrl: '/images/ui/great-wave.png',
-        x: 0,
-        y: 0,
-        scale: 1,
-        rotation: 0,
-      }
-    }
-  });
+  const [artwork, setArtwork] = useState<ArtworkData>(createEmptyArtwork);
+  const [history, setHistory] = useState<PlacementHistory>({ entries: [{}], index: 0 });
+  const isLiveTransformingRef = useRef(false);
+  const isRestoringHistoryRef = useRef(false);
+  const [commitNonce, setCommitNonce] = useState(0);
 
   /* — Size & Quantity Configuration — */
   // Unset = open: every size category is expanded when the page loads
   const [openSizeCategories, setOpenSizeCategories] = useState<Record<string, boolean>>({});
   // Quantity per size, keyed `${categoryName}:${size}` so Kids M and Adult M stay separate
   const [sizeQty, setSizeQty] = useState<Record<string, number>>({});
+  const [simpleQty, setSimpleQty] = useState<number>(1);
   const seededDefaultRef = useRef(false);
 
   /* — Voice Note State — */
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [voiceAudioUrl, setVoiceAudioUrl] = useState<string | null>(null);
+  const voiceAudioUrlRef = useRef<string | null>(null);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [voiceNoteBase64, setVoiceNoteBase64] = useState<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
-  const audioTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const audioTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const audioElementRef = useRef<HTMLAudioElement | null>(null);
 
   /* — UI States — */
@@ -190,6 +242,101 @@ export function ProductPage() {
   const [saveSuccess, setSaveSuccess] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+
+  const cleanupVoiceResources = useCallback(() => {
+    if (audioTimerRef.current) {
+      clearInterval(audioTimerRef.current);
+      audioTimerRef.current = null;
+    }
+    if (audioElementRef.current) {
+      audioElementRef.current.pause();
+    }
+    if (mediaRecorderRef.current) {
+      mediaRecorderRef.current.ondataavailable = null;
+      mediaRecorderRef.current.onstop = null;
+      if (mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      mediaRecorderRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+    }
+    if (voiceAudioUrlRef.current) {
+      URL.revokeObjectURL(voiceAudioUrlRef.current);
+      voiceAudioUrlRef.current = null;
+    }
+    audioChunksRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupVoiceResources();
+    };
+  }, [cleanupVoiceResources]);
+
+  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
+
+  /* ---- Reset product-specific state whenever route param id changes ---- */
+  const latestSearchRef = useRef(location.search);
+  latestSearchRef.current = location.search;
+
+  useEffect(() => {
+    cleanupVoiceResources();
+    isLiveTransformingRef.current = false;
+    isRestoringHistoryRef.current = false;
+    seededDefaultRef.current = false;
+    prevProductIdRef.current = null;
+    setProduct(null);
+    setArtwork(createEmptyArtwork());
+    setHistory({ entries: [{}], index: 0 });
+    setSizeQty({});
+    setSimpleQty(1);
+    setOpenSizeCategories({});
+    setOpenAccordions({});
+    setSaveSuccess(false);
+    setVoiceAudioUrl(null);
+    setVoiceNoteBase64(null);
+    setRecordingSeconds(0);
+    setIsRecording(false);
+    setIsPlayingAudio(false);
+    setActivePhotoIdx(0);
+    setActiveView('front');
+    setSelectedPlacement('centre_chest');
+    setZoomLevel(100);
+    setActiveColour('#FFFFFF');
+    setActiveColourName('White');
+    setWorkflowTab(new URLSearchParams(latestSearchRef.current).get('tab') === 'design' ? 'design' : 'product');
+  }, [id, cleanupVoiceResources]);
+
+  /* ---- Record placement history snapshots cleanly ---- */
+  useEffect(() => {
+    if (isLiveTransformingRef.current) return;
+    if (isRestoringHistoryRef.current) {
+      isRestoringHistoryRef.current = false;
+      return;
+    }
+    setHistory(prev => {
+      const current = prev.entries[prev.index] || {};
+      if (arePlacementsEqual(current, artwork.placements)) {
+        return prev;
+      }
+      const sliced = prev.entries.slice(0, prev.index + 1);
+      const nextEntries = [...sliced, clonePlacements(artwork.placements)];
+      const trimmed = nextEntries.length > MAX_PLACEMENT_HISTORY
+        ? nextEntries.slice(nextEntries.length - MAX_PLACEMENT_HISTORY)
+        : nextEntries;
+      return {
+        entries: trimmed,
+        index: trimmed.length - 1,
+      };
+    });
+  }, [artwork.placements, commitNonce]);
 
   /* ---- Data Loading: DB fetch with Catalog fallback ---- */
   useEffect(() => {
@@ -237,6 +384,15 @@ export function ProductPage() {
     return () => { isMounted = false; };
   }, [id]);
 
+  const allowsMockup = product?.requiresMockup !== false;
+  const usesSizes = product?.requiresSizes !== false;
+
+  useEffect(() => {
+    if (product?.requiresMockup === false && workflowTab !== 'product') {
+      setWorkflowTab('product');
+    }
+  }, [product?.requiresMockup, workflowTab]);
+
   /* ---- Computed Available Swatches ---- */
   // Only the colours the admin enabled for THIS product (product.colors = hex list)
   const swatches = useMemo(() => {
@@ -250,16 +406,33 @@ export function ProductPage() {
     return [] as { name: string; hex: string }[];
   }, [allColors, product]);
 
-  // Default to the product's first colour once loaded
+  // Reconcile default colour & human colour name when product or allColors arrive
   useEffect(() => {
+    if (!product) return;
+    const isNewProduct = prevProductIdRef.current !== product.id;
+    prevProductIdRef.current = product.id;
+
     if (swatches.length === 0) {
-      if (product) { setActiveColour('#FFFFFF'); setActiveColourName('Standard'); }
+      setActiveColour('#FFFFFF');
+      setActiveColourName('Standard');
       return;
     }
-    setActiveColour(swatches[0].hex);
-    setActiveColourName(swatches[0].name);
+
+    if (isNewProduct) {
+      setActiveColour(swatches[0].hex);
+      setActiveColourName(swatches[0].name);
+      return;
+    }
+
+    const matching = swatches.find(s => s.hex.toLowerCase() === activeColourRef.current.toLowerCase());
+    if (matching) {
+      setActiveColourName(matching.name);
+    } else {
+      setActiveColour(swatches[0].hex);
+      setActiveColourName(swatches[0].name);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [product?.id, swatches.length === 0]);
+  }, [swatches, product?.id]);
 
   /* ---- Product photography (admin-uploaded: main image + gallery) ---- */
   const productPhotos = useMemo(
@@ -267,8 +440,6 @@ export function ProductPage() {
     [product]
   );
   const usePhotos = productPhotos.length > 0;
-  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
-  useEffect(() => { setActivePhotoIdx(0); }, [product?.id]);
 
   /* ---- Size categories from backend (grouped by category, admin order) ---- */
   // Only the sizes the admin enabled for THIS product (product.sizes = size names)
@@ -294,15 +465,19 @@ export function ProductPage() {
 
   const defaultOpenKey = (sizeCategories.find(c => /adult/i.test(c.label)) || sizeCategories[0])?.key;
 
-  // Seed one default piece (Adult, L) once sizes have loaded
+  // Seed one default piece (Adult, L) once sizes have loaded (skip if product does not use sizes)
   useEffect(() => {
-    if (seededDefaultRef.current || loading) return;
+    if (seededDefaultRef.current || loading || !product) return;
+    if (product.requiresSizes === false) {
+      seededDefaultRef.current = true;
+      return;
+    }
     const cat = sizeCategories.find(c => c.key === defaultOpenKey);
     if (!cat) return;
     seededDefaultRef.current = true;
     const size = cat.sizes.includes('L') ? 'L' : cat.sizes[0];
     if (size) setSizeQty(prev => (Object.keys(prev).length ? prev : { [`${cat.key}:${size}`]: 1 }));
-  }, [sizeCategories, defaultOpenKey, loading]);
+  }, [sizeCategories, defaultOpenKey, loading, product]);
 
   /* ---- Active Placement & Artwork ---- */
   const activePlacementData = artwork.placements[selectedPlacement];
@@ -346,6 +521,7 @@ export function ProductPage() {
     e.preventDefault();
     e.stopPropagation();
 
+    isLiveTransformingRef.current = true;
     const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
     const layerRect = layer.getBoundingClientRect();
     const fr = frame.getBoundingClientRect();
@@ -378,6 +554,8 @@ export function ProductPage() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      isLiveTransformingRef.current = false;
+      setCommitNonce(n => n + 1);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -452,9 +630,23 @@ export function ProductPage() {
     setArtwork(prev => {
       const newPlacements = { ...prev.placements };
       delete newPlacements[selectedPlacement];
+      const remaining = Object.values(newPlacements).filter(p => Boolean(p?.previewUrl));
+      if (remaining.length === 0) {
+        return {
+          ...prev,
+          mode: 'none',
+          previewUrl: '',
+          file: null,
+          placements: newPlacements,
+        };
+      }
+      const firstRemaining = remaining[0];
       return {
         ...prev,
-        placements: newPlacements
+        mode: 'has_design',
+        previewUrl: firstRemaining.previewUrl,
+        file: firstRemaining.file,
+        placements: newPlacements,
       };
     });
   };
@@ -565,25 +757,42 @@ export function ProductPage() {
     setZoomLevel(prev => Math.max(70, Math.min(160, prev + delta)));
   };
 
-  /* ---- Reset Transformations (Undo/Redo) ---- */
-  const handleResetTransform = () => {
+  /* ---- Undo / Redo Placement History ---- */
+  const canUndo = history.index > 0;
+  const canRedo = history.index < history.entries.length - 1;
+
+  const restoreHistoryAt = (targetIndex: number) => {
+    const targetPlacements = clonePlacements(history.entries[targetIndex] || {});
+    isRestoringHistoryRef.current = true;
+    setHistory(prev => ({ ...prev, index: targetIndex }));
     setArtwork(prev => {
-      const current = prev.placements[selectedPlacement];
-      if (!current) return prev;
+      const placedList = Object.values(targetPlacements).filter(p => Boolean(p?.previewUrl));
+      if (placedList.length === 0) {
+        return {
+          ...prev,
+          mode: 'none',
+          previewUrl: '',
+          file: null,
+          placements: {},
+        };
+      }
+      const activeOrFirst = targetPlacements[selectedPlacement] || placedList[0];
       return {
         ...prev,
-        placements: {
-          ...prev.placements,
-          [selectedPlacement]: {
-            ...current,
-            x: 0,
-            y: 0,
-            scale: 1,
-            rotation: 0
-          }
-        }
+        mode: 'has_design',
+        previewUrl: activeOrFirst.previewUrl,
+        file: activeOrFirst.file,
+        placements: targetPlacements,
       };
     });
+  };
+
+  const handleUndo = () => {
+    if (canUndo) restoreHistoryAt(history.index - 1);
+  };
+
+  const handleRedo = () => {
+    if (canRedo) restoreHistoryAt(history.index + 1);
   };
 
   /* ---- Voice Note Recording Logic ---- */
@@ -593,12 +802,18 @@ export function ProductPage() {
       return;
     }
 
+    let acquiredStream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      acquiredStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = acquiredStream;
       audioChunksRef.current = [];
 
-      const mediaRecorder = new MediaRecorder(stream);
+      const mimeType = pickSupportedAudioMimeType();
+      const mediaRecorder = mimeType
+        ? new MediaRecorder(acquiredStream, { mimeType })
+        : new MediaRecorder(acquiredStream);
       mediaRecorderRef.current = mediaRecorder;
+      const negotiatedMime = mediaRecorder.mimeType || mimeType || 'audio/webm';
 
       mediaRecorder.ondataavailable = (event) => {
         if (event.data && event.data.size > 0) {
@@ -607,8 +822,13 @@ export function ProductPage() {
       };
 
       mediaRecorder.onstop = () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        const blobMime = mediaRecorder.mimeType || negotiatedMime || audioChunksRef.current[0]?.type || 'audio/webm';
+        const audioBlob = new Blob(audioChunksRef.current, { type: blobMime });
+        if (voiceAudioUrlRef.current) {
+          URL.revokeObjectURL(voiceAudioUrlRef.current);
+        }
         const url = URL.createObjectURL(audioBlob);
+        voiceAudioUrlRef.current = url;
         setVoiceAudioUrl(url);
 
         const reader = new FileReader();
@@ -617,23 +837,36 @@ export function ProductPage() {
         };
         reader.readAsDataURL(audioBlob);
 
-        stream.getTracks().forEach(track => track.stop());
+        if (streamRef.current) {
+          streamRef.current.getTracks().forEach(track => track.stop());
+          streamRef.current = null;
+        }
       };
 
       mediaRecorder.start();
       setIsRecording(true);
       setRecordingSeconds(0);
 
+      if (audioTimerRef.current) {
+        clearInterval(audioTimerRef.current);
+      }
       audioTimerRef.current = setInterval(() => {
         setRecordingSeconds(s => s + 1);
       }, 1000);
     } catch {
+      if (acquiredStream) {
+        acquiredStream.getTracks().forEach(track => track.stop());
+      }
+      streamRef.current = null;
       alert('Microphone access was denied. Please allow microphone permissions in browser settings.');
     }
   };
 
   const stopRecording = () => {
-    if (audioTimerRef.current) clearInterval(audioTimerRef.current);
+    if (audioTimerRef.current) {
+      clearInterval(audioTimerRef.current);
+      audioTimerRef.current = null;
+    }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
     }
@@ -642,7 +875,10 @@ export function ProductPage() {
 
   const deleteRecording = () => {
     if (audioElementRef.current) audioElementRef.current.pause();
-    if (voiceAudioUrl) URL.revokeObjectURL(voiceAudioUrl);
+    if (voiceAudioUrlRef.current) {
+      URL.revokeObjectURL(voiceAudioUrlRef.current);
+      voiceAudioUrlRef.current = null;
+    }
     setVoiceAudioUrl(null);
     setVoiceNoteBase64(null);
     setIsPlayingAudio(false);
@@ -702,13 +938,43 @@ export function ProductPage() {
     if (!product || totalPieces === 0) return;
 
     const sizesMap: SizeQtyMap = {};
-    orderLines.forEach(l => { sizesMap[l.label] = l.qty; });
+    if (usesSizes) {
+      orderLines.forEach(l => { sizesMap[l.label] = l.qty; });
+    }
     const quantity = totalPieces;
+    const finalVoiceDuration = voiceNoteBase64 ? recordingSeconds : null;
+
+    const sanitizedPlacements = Object.fromEntries(
+      Object.entries(artwork.placements || {}).map(([key, p]) => [
+        key,
+        { ...p, file: null },
+      ])
+    );
+
+    const cartArtwork: ArtworkData =
+      product.requiresMockup === false
+        ? {
+            file: null,
+            previewUrl: '',
+            mode: 'none',
+            instructions: artwork.instructions || '',
+            placements: {},
+            voiceNote: voiceNoteBase64,
+            voiceNoteDuration: finalVoiceDuration,
+          }
+        : {
+            ...artwork,
+            file: null,
+            placements: sanitizedPlacements,
+            voiceNote: voiceNoteBase64,
+            voiceNoteDuration: finalVoiceDuration,
+          };
 
     addToCart({
       productId: product.id,
       name: product.name,
       category: product.category,
+      productImage: product.image || productPhotos[0] || '',
       pricePerUnit: unitPrice, // tier price for this quantity
       requiresSizes: product.requiresSizes ?? true,
       requiresColors: product.requiresColors ?? true,
@@ -721,38 +987,54 @@ export function ProductPage() {
         sizes: sizesMap,
         quantity,
       }],
-      artwork: {
-        ...artwork,
-        voiceNote: voiceNoteBase64,
-        voiceNoteDuration: recordingSeconds
-      },
+      artwork: cartArtwork,
       voiceNote: voiceNoteBase64,
-      voiceNoteDuration: recordingSeconds
+      voiceNoteDuration: finalVoiceDuration
     });
   };
 
   /* ---- Save Design Action ---- */
   const handleSaveDesign = () => {
+    const sanitizedPlacements = Object.fromEntries(
+      Object.entries(artwork.placements || {}).map(([key, p]) => [
+        key,
+        { ...p, file: null },
+      ])
+    );
+    const sanitizedArtwork: ArtworkData = {
+      ...artwork,
+      file: null,
+      placements: sanitizedPlacements,
+    };
+
     const payload = {
       productId: product?.id,
       colour: activeColour,
       colourName: activeColourName,
       view: activeView,
       placement: selectedPlacement,
-      artwork,
-      sizes: Object.fromEntries(orderLines.map(l => [l.label, l.qty])),
+      artwork: sanitizedArtwork,
+      sizes: usesSizes ? Object.fromEntries(orderLines.map(l => [l.label, l.qty])) : {},
       quantity: totalPieces,
       savedAt: new Date().toISOString(),
     };
 
     try {
-      const stored = JSON.parse(localStorage.getItem('teepresso_saved_designs') || '[]');
+      const parsed = JSON.parse(localStorage.getItem('teepresso_saved_designs') || '[]');
+      const stored = Array.isArray(parsed) ? parsed : [];
       stored.unshift(payload);
-      localStorage.setItem('teepresso_saved_designs', JSON.stringify(stored.slice(0, 20)));
-      setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 2400);
+      for (let limit = Math.min(stored.length, 20); limit >= 1; limit = Math.floor(limit / 2)) {
+        try {
+          localStorage.setItem('teepresso_saved_designs', JSON.stringify(stored.slice(0, limit)));
+          setSaveSuccess(true);
+          setTimeout(() => setSaveSuccess(false), 2400);
+          return;
+        } catch {
+          if (limit === 1) break;
+        }
+      }
     } catch {
-      // fallback
+      // ignore storage / quota errors cleanly
     }
   };
 
@@ -764,7 +1046,9 @@ export function ProductPage() {
 
   const productPrice = product?.startingPrice || 499;
   const popularForTags = (product?.popularFor || '').split(',').map(t => t.trim()).filter(Boolean);
-  const totalPieces = orderLines.reduce((sum, l) => sum + l.qty, 0);
+  const totalPieces = usesSizes
+    ? orderLines.reduce((sum, l) => sum + l.qty, 0)
+    : simpleQty;
   // Admin-defined quantity tiers: price per piece is the highest tier whose minQty is reached
   const sortedTiers = useMemo(
     () => [...(product?.tiers || [])].map(t => ({ minQty: Number(t.minQty), price: Number(t.price) })).sort((a, b) => a.minQty - b.minQty),
@@ -804,32 +1088,34 @@ export function ProductPage() {
       )}
 
       {/* ── Mode switch: Product / Design ── */}
-      <div className={styles.workflowContainer}>
-        <div className={styles.workflowPill} role="tablist" aria-label="Product or design view">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={workflowTab === 'product'}
-            className={`${styles.tabItem} ${workflowTab === 'product' ? styles.tabItemActive : ''}`}
-            onClick={() => setWorkflowTab('product')}
-          >
-            <Shirt size={14} />
-            <span>Product</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={workflowTab === 'design'}
-            className={`${styles.tabItem} ${workflowTab === 'design' ? styles.tabItemActive : ''}`}
-            onClick={() => setWorkflowTab('design')}
-          >
-            <Pencil size={14} />
-            <span>Design</span>
-          </button>
+      {allowsMockup && (
+        <div className={styles.workflowContainer}>
+          <div className={styles.workflowPill} role="tablist" aria-label="Product or design view">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workflowTab === 'product'}
+              className={`${styles.tabItem} ${workflowTab === 'product' ? styles.tabItemActive : ''}`}
+              onClick={() => setWorkflowTab('product')}
+            >
+              <Shirt size={14} />
+              <span>Product</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workflowTab === 'design'}
+              className={`${styles.tabItem} ${workflowTab === 'design' ? styles.tabItemActive : ''}`}
+              onClick={() => setWorkflowTab('design')}
+            >
+              <Pencil size={14} />
+              <span>Design</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
-      {workflowTab === 'product' ? (
+      {(workflowTab === 'product' || !allowsMockup) ? (
       /* ══════════ PRODUCT: photos + details ══════════ */
       <main className={styles.productLayout}>
         <section className={styles.gallery} aria-label="Product photos">
@@ -897,10 +1183,12 @@ export function ProductPage() {
           </div>
 
           {/* Customise CTA */}
-          <button type="button" className={styles.customiseBtn} onClick={() => setWorkflowTab('design')}>
-            <Pencil size={16} />
-            <span>Customise your design</span>
-          </button>
+          {allowsMockup && (
+            <button type="button" className={styles.customiseBtn} onClick={() => setWorkflowTab('design')}>
+              <Pencil size={16} />
+              <span>Customise your design</span>
+            </button>
+          )}
 
           {swatches.length > 0 && product?.requiresColors !== false && (
           <div className={styles.colourSection}>
@@ -934,7 +1222,8 @@ export function ProductPage() {
           </div>
           )}
 
-          {/* 3 Size Categories (Kids, Adult Standard, Adult Plus) */}
+          {/* Size categories OR simple single quantity stepper */}
+          {usesSizes ? (
           <div className={styles.sizeCategoriesGroup} role="group" aria-label="Size selection categories">
             {sizeCategories.map(category => {
               const isOpen = openSizeCategories[category.key] ?? true;
@@ -992,11 +1281,65 @@ export function ProductPage() {
               );
             })}
           </div>
+          ) : (
+          <div className={styles.sizeCategoriesGroup} role="group" aria-label="Quantity selection">
+            <div className={styles.sizeCategoryBox}>
+              <p className={styles.sectionHeading} style={{ marginTop: '8px', marginBottom: '8px' }}>Quantity</p>
+              <div className={`${styles.sizeQtyRow} ${simpleQty > 0 ? styles.sizeQtyRowActive : ''}`}>
+                <span className={styles.sizeQtyLabel}>Pieces</span>
+                <div className={styles.sizeQtyStepper} role="group" aria-label="Product quantity">
+                  <button
+                    type="button"
+                    className={styles.qtyBtn}
+                    onClick={() => setSimpleQty(q => Math.max(0, q - 1))}
+                    disabled={simpleQty === 0}
+                    aria-label="Decrease quantity"
+                  >
+                    <Minus size={12} />
+                  </button>
+                  <input
+                    type="number"
+                    min={0}
+                    inputMode="numeric"
+                    className={styles.sizeQtyInput}
+                    value={simpleQty}
+                    onChange={e => setSimpleQty(Math.max(0, Math.min(9999, Math.floor(parseInt(e.target.value, 10)) || 0)))}
+                    aria-label="Quantity"
+                  />
+                  <button
+                    type="button"
+                    className={styles.qtyBtn}
+                    onClick={() => setSimpleQty(q => Math.min(9999, q + 1))}
+                    aria-label="Increase quantity"
+                  >
+                    <Plus size={12} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+          )}
 
           {/* Order Summary */}
           <div className={styles.orderSummary} aria-live="polite">
             <p className={styles.sectionHeading}>Your order</p>
-            {orderLines.length === 0 ? (
+            {!usesSizes ? (
+              simpleQty === 0 ? (
+                <p className={styles.orderEmpty}>Choose a quantity of at least 1 piece.</p>
+              ) : (
+                <>
+                  <ul className={styles.orderList}>
+                    <li className={styles.orderLine}>
+                      <span>Quantity × {simpleQty}</span>
+                    </li>
+                  </ul>
+                  <div className={styles.orderTotalRow}>
+                    <span>{totalPieces} {totalPieces === 1 ? 'piece' : 'pieces'} · {fmt(unitPrice)}/pc</span>
+                    <strong>{fmt(estimatedTotal)}</strong>
+                  </div>
+                </>
+              )
+            ) : orderLines.length === 0 ? (
               <p className={styles.orderEmpty}>Choose a quantity for at least one size.</p>
             ) : (
               <>
@@ -1281,9 +1624,11 @@ export function ProductPage() {
               <button
                 type="button"
                 className={styles.undoRedoBtn}
-                onClick={handleResetTransform}
-                title="Reset placement position & scale"
-                aria-label="Reset placement position and scale"
+                onClick={handleUndo}
+                disabled={!canUndo}
+                style={{ opacity: canUndo ? 1 : 0.4, cursor: canUndo ? 'pointer' : 'default' }}
+                title="Undo"
+                aria-label="Undo placement change"
               >
                 <RotateCcw size={14} />
               </button>
@@ -1291,9 +1636,11 @@ export function ProductPage() {
               <button
                 type="button"
                 className={styles.undoRedoBtn}
-                onClick={handleResetTransform}
-                title="Reset placement position & scale"
-                aria-label="Reset placement position and scale"
+                onClick={handleRedo}
+                disabled={!canRedo}
+                style={{ opacity: canRedo ? 1 : 0.4, cursor: canRedo ? 'pointer' : 'default' }}
+                title="Redo"
+                aria-label="Redo placement change"
               >
                 <RotateCw size={14} />
               </button>
@@ -1428,7 +1775,17 @@ export function ProductPage() {
                 max={250}
                 step={1}
                 value={Math.round((activePlacementData.scale || 1) * 100)}
+                onPointerDown={() => { isLiveTransformingRef.current = true; }}
+                onTouchStart={() => { isLiveTransformingRef.current = true; }}
                 onChange={e => updateActivePlacement({ scale: Number(e.target.value) / 100 })}
+                onPointerUp={() => { isLiveTransformingRef.current = false; setCommitNonce(n => n + 1); }}
+                onTouchEnd={() => { isLiveTransformingRef.current = false; setCommitNonce(n => n + 1); }}
+                onBlur={() => {
+                  if (isLiveTransformingRef.current) {
+                    isLiveTransformingRef.current = false;
+                    setCommitNonce(n => n + 1);
+                  }
+                }}
                 className={styles.artSlider}
                 aria-label="Artwork size"
               />

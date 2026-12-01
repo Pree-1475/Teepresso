@@ -21,6 +21,7 @@ import {
   Warehouse
 } from 'lucide-react';
 import styles from './Sidebar.module.css';
+import { getStoredAdminUser } from '@/common/config/api';
 
 interface SidebarProps {
   onLogout: () => void;
@@ -54,8 +55,7 @@ export function Sidebar({ onLogout }: SidebarProps) {
     }
   }, [collapsed]);
   
-  const userStr = localStorage.getItem('teepresso_user');
-  const user = userStr ? JSON.parse(userStr) : { name: 'Admin', role: 'admin' };
+  const user = getStoredAdminUser() || { name: 'Admin', role: 'admin' };
 
   // Menu Definition
   const dashboardItem = { label: 'Dashboard', path: '/', icon: LayoutDashboard };

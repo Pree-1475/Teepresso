@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Edit2, Trash2, Save, X, GripVertical, ChevronUp, ChevronDown } from 'lucide-react';
 import styles from '../products/ProductsAdminPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 
 interface ColorSnippet {
@@ -79,7 +79,7 @@ export function ColorsSnippetPage() {
 
   const fetchColors = () => {
     setLoading(true);
-    fetch(`${API_BASE_URL}/colors`)
+    adminFetch(`${API_BASE_URL}/colors`)
       .then(res => res.json())
       .then(data => {
         if (data.success && Array.isArray(data.colors)) {
@@ -109,7 +109,7 @@ export function ColorsSnippetPage() {
         : `${API_BASE_URL}/colors`;
       const method = isEdit ? 'PUT' : 'POST';
 
-      const res = await fetch(url, {
+      const res = await adminFetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: inputName.trim(), hex: inputHex.trim() })
@@ -118,7 +118,7 @@ export function ColorsSnippetPage() {
 
       if (data.success) {
         setInputName('');
-        setInputHex('');
+        setInputHex('#8c5b45');
         setEditId(null);
         fetchColors();
       } else {
@@ -144,14 +144,14 @@ export function ColorsSnippetPage() {
   const handleCancelEdit = () => {
     setEditId(null);
     setInputName('');
-    setInputHex('');
+    setInputHex('#8c5b45');
   };
 
   const confirmDelete = async () => {
     if (!deleteTarget) return;
 
     try {
-      const res = await fetch(`${API_BASE_URL}/colors/${deleteTarget.id}`, {
+      const res = await adminFetch(`${API_BASE_URL}/colors/${deleteTarget.id}`, {
         method: 'DELETE'
       });
       const data = await res.json();
@@ -214,7 +214,7 @@ export function ColorsSnippetPage() {
   const saveNewOrder = async (orderedList: ColorSnippet[]) => {
     try {
       const orderedIds = orderedList.map(c => c.id);
-      await fetch(`${API_BASE_URL}/colors/reorder`, {
+      await adminFetch(`${API_BASE_URL}/colors/reorder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ orderedIds })

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Clock, RefreshCw, UserCheck, UserMinus, Users, Plus, UserX, DollarSign, Calendar, Mail, Phone, Trash2, CheckCircle2 } from 'lucide-react';
 import styles from './AttendancePage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 
 interface Employee {
@@ -54,10 +54,15 @@ export function AttendancePage() {
   const fetchAttendance = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/attendance`);
+      const res = await adminFetch(`${API_BASE_URL}/attendance`);
       const data = await res.json();
-      if (data.success) {
-        setRecords(data.attendance);
+      if (res.ok && data.success) {
+        const list = Array.isArray(data.records)
+          ? data.records
+          : Array.isArray(data.attendance)
+            ? data.attendance
+            : [];
+        setRecords(list);
       }
     } catch (err) {
       console.error('Failed to fetch attendance:', err);
@@ -84,21 +89,21 @@ export function AttendancePage() {
         ? { employeeName: selectedEmpName, role: empRole }
         : { employeeName: selectedEmpName };
 
-      const res = await fetch(`${API_BASE_URL}/attendance/${endpoint}`, {
+      const res = await adminFetch(`${API_BASE_URL}/attendance/${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       });
 
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         setActionMsg(`✅ Clocked ${type === 'in' ? 'IN' : 'OUT'} for ${selectedEmpName}`);
         fetchAttendance();
       } else {
-        setActionMsg(`⚠️ ${data.message}`);
+        setActionMsg(`⚠️ ${data.message || 'Attendance request failed'}`);
       }
     } catch (err) {
-      setActionMsg('⚠️ Connection offline. Recorded locally.');
+      setActionMsg('⚠️ Failed to reach attendance server.');
     }
   };
 

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Storage } from '@google-cloud/storage';
 import sharp from 'sharp';
 
@@ -7,28 +8,53 @@ const BUCKET_NAME = process.env.GCS_BUCKET_NAME || 'teepresso';
 const storage = new Storage();
 const bucket = storage.bucket(BUCKET_NAME);
 
+export class ValidationError extends Error {
+  statusCode: number;
+
+  constructor(message: string, statusCode: number = 400) {
+    super(message);
+    this.name = 'ValidationError';
+    this.statusCode = statusCode;
+  }
+}
+
+const DATA_URI_REGEX = /^data:([A-Za-z0-9_\-\.\/+]+)(?:;[^;,]+)*;base64,(.+)$/;
+
+const ALLOWED_AUDIO_TYPES = [
+  'audio/webm',
+  'audio/mp4',
+  'audio/ogg',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/aac',
+  'audio/x-m4a',
+];
+
 /**
  * Optimizes an image buffer using Sharp:
  * - Resizes images larger than maxDimension (default 1600px) while maintaining aspect ratio
  * - Converts raster images (PNG, JPEG, WEBP) to WebP format with 80% quality compression
- * - Reduces storage footprint by up to 95%
- * - Bypasses PDFs, SVGs, and Audio files safely!
+ * - Bypasses PDFs, SVGs, and Audio files safely
  */
 export const optimizeImage = async (
   buffer: Buffer,
   mimeType: string = 'image/png'
 ): Promise<{ optimizedBuffer: Buffer; finalMimeType: string; extension: string }> => {
-  // If it's not a raster image (e.g. PDF, SVG, Audio), bypass Sharp optimization
-  if (mimeType.includes('pdf') || mimeType.includes('svg+xml') || mimeType.startsWith('audio/')) {
+  const lowerMime = mimeType.toLowerCase();
+
+  if (lowerMime.includes('pdf') || lowerMime.includes('svg+xml') || lowerMime.startsWith('audio/')) {
     let ext = 'bin';
-    if (mimeType.includes('pdf')) ext = 'pdf';
-    else if (mimeType.includes('svg')) ext = 'svg';
-    else if (mimeType.includes('webm')) ext = 'webm';
-    else if (mimeType.includes('mp4') || mimeType.includes('m4a')) ext = 'mp4';
-    else if (mimeType.includes('ogg')) ext = 'ogg';
-    else if (mimeType.includes('wav')) ext = 'wav';
-    else if (mimeType.includes('mpeg') || mimeType.includes('mp3')) ext = 'mp3';
-    else if (mimeType.startsWith('audio/')) ext = mimeType.split('/')[1]?.split(';')[0] || 'audio';
+    if (lowerMime.includes('pdf')) ext = 'pdf';
+    else if (lowerMime.includes('svg')) ext = 'svg';
+    else if (lowerMime.includes('webm')) ext = 'webm';
+    else if (lowerMime.includes('mp4') || lowerMime.includes('m4a')) ext = 'mp4';
+    else if (lowerMime.includes('ogg')) ext = 'ogg';
+    else if (lowerMime.includes('wav')) ext = 'wav';
+    else if (lowerMime.includes('mpeg') || lowerMime.includes('mp3')) ext = 'mp3';
+    else if (lowerMime.includes('aac')) ext = 'aac';
+    else if (lowerMime.startsWith('audio/')) ext = lowerMime.split('/')[1]?.split(';')[0] || 'audio';
 
     return { optimizedBuffer: buffer, finalMimeType: mimeType, extension: ext };
   }
@@ -37,7 +63,7 @@ export const optimizeImage = async (
     const optimizedBuffer = await sharp(buffer)
       .resize(1600, 1600, {
         fit: 'inside',
-        withoutEnlargement: true
+        withoutEnlargement: true,
       })
       .webp({ quality: 80 })
       .toBuffer();
@@ -45,25 +71,20 @@ export const optimizeImage = async (
     return {
       optimizedBuffer,
       finalMimeType: 'image/webp',
-      extension: 'webp'
+      extension: 'webp',
     };
   } catch (err) {
     console.warn('⚠️ Image optimization skipped (fallback to original buffer):', err);
     return {
       optimizedBuffer: buffer,
       finalMimeType: mimeType,
-      extension: mimeType.split('/')[1] || 'png'
+      extension: lowerMime.split('/')[1]?.split('+')[0] || 'png',
     };
   }
 };
 
 /**
- * Upload a Buffer or Base64 file directly to Google Cloud Storage bucket (gs://teepresso)
- * Automatically optimizes and compresses images before storing!
- * @param fileBuffer Buffer containing file data
- * @param destinationFileName Target filename in bucket (e.g., mockups/order-1234, voicenotes/voice-123.webm)
- * @param mimeType MIME type (e.g., image/png, audio/webm, audio/mp4, application/pdf)
- * @returns Public URL of uploaded asset
+ * Upload a Buffer directly to Google Cloud Storage bucket
  */
 export const uploadToGCS = async (
   fileBuffer: Buffer,
@@ -71,15 +92,11 @@ export const uploadToGCS = async (
   mimeType: string = 'image/png'
 ): Promise<string> => {
   try {
-    // Run Sharp image compression & WebP conversion (or bypass if audio/pdf)
     const { optimizedBuffer, finalMimeType, extension } = await optimizeImage(fileBuffer, mimeType);
 
-    // Adjust file extension if destinationFileName doesn't match optimized extension
     let targetFileName = destinationFileName;
-    if (finalMimeType === 'image/webp' && !targetFileName.endsWith('.webp')) {
-      targetFileName = targetFileName.replace(/\.[^/.]+$/, "") + '.webp';
-    } else if (finalMimeType.startsWith('audio/') && !targetFileName.endsWith(`.${extension}`)) {
-      targetFileName = targetFileName.replace(/\.[^/.]+$/, "") + `.${extension}`;
+    if (extension !== 'bin' && !targetFileName.endsWith(`.${extension}`)) {
+      targetFileName = targetFileName.replace(/\.[^/.]+$/, '') + `.${extension}`;
     }
 
     const file = bucket.file(targetFileName);
@@ -87,7 +104,7 @@ export const uploadToGCS = async (
     await file.save(optimizedBuffer, {
       metadata: {
         contentType: finalMimeType,
-        cacheControl: 'public, max-age=31536000', // 1 Year HTTP Cache
+        cacheControl: 'public, max-age=31536000',
       },
       resumable: false,
     });
@@ -102,7 +119,7 @@ export const uploadToGCS = async (
 };
 
 /**
- * Upload a Base64 string directly to Google Cloud Storage
+ * Upload a Base64 data URI directly to Google Cloud Storage
  */
 export const uploadBase64ToGCS = async (
   base64Data: string,
@@ -110,20 +127,52 @@ export const uploadBase64ToGCS = async (
 ): Promise<string> => {
   if (!base64Data) return '';
 
-  // If already a public GCS URL, return as is
   if (base64Data.startsWith('http://') || base64Data.startsWith('https://')) {
     return base64Data;
   }
 
-  const matches = base64Data.match(/^data:([A-Za-z0-9_\-\.\/]+);base64,(.+)$/);
+  const matches = base64Data.match(DATA_URI_REGEX);
   if (!matches || matches.length !== 3) {
-    const buffer = Buffer.from(base64Data, 'base64');
-    return uploadToGCS(buffer, destinationPath, 'image/png');
+    throw new ValidationError('Invalid data URI format. Expected base64-encoded data URI.');
   }
 
   const mimeType = matches[1];
   const buffer = Buffer.from(matches[2], 'base64');
+  if (buffer.length === 0) {
+    throw new ValidationError('Uploaded file data cannot be empty.');
+  }
+
   return uploadToGCS(buffer, destinationPath, mimeType);
+};
+
+/**
+ * Process an optional image/asset string: keep URLs or local paths, validate and upload data URIs to GCS,
+ * falling back to the validated data URI only if GCS upload itself fails.
+ */
+export const processImageUpload = async (
+  imageStr: string | undefined,
+  pathPrefix: string,
+  filePrefix: string = 'asset'
+): Promise<string> => {
+  if (!imageStr) return '';
+  if (
+    imageStr.startsWith('http://') ||
+    imageStr.startsWith('https://') ||
+    imageStr.startsWith('/')
+  ) {
+    return imageStr;
+  }
+
+  try {
+    const fileName = `${pathPrefix}/${filePrefix}_${Date.now()}_${crypto.randomUUID().slice(0, 8)}.webp`;
+    return await uploadBase64ToGCS(imageStr, fileName);
+  } catch (err) {
+    if (err instanceof ValidationError) {
+      throw err;
+    }
+    console.error('Failed to upload image to GCS, storing fallback:', err);
+    return imageStr;
+  }
 };
 
 /**
@@ -134,38 +183,34 @@ export const processVoiceNoteUpload = async (
   orderIdPrefix: string = 'order'
 ): Promise<string> => {
   if (!voiceNoteData) return '';
-  if (voiceNoteData.startsWith('http://') || voiceNoteData.startsWith('https://')) return voiceNoteData;
-
-  // 1. Validate Base64 Audio MIME type & format
-  const matches = voiceNoteData.match(/^data:([a-zA-Z0-9_\-\.\/;=]+);base64,(.+)$/);
-  if (!matches || matches.length !== 3) {
-    console.warn('⚠️ Invalid voice note data URI format, returning as-is');
+  if (voiceNoteData.startsWith('http://') || voiceNoteData.startsWith('https://')) {
     return voiceNoteData;
   }
 
-  const mimeType = matches[1].toLowerCase();
-  const allowedAudioTypes = [
-    'audio/webm',
-    'audio/mp4',
-    'audio/ogg',
-    'audio/wav',
-    'audio/x-wav',
-    'audio/mpeg',
-    'audio/mp3',
-    'audio/aac',
-    'audio/x-m4a'
-  ];
+  // 1. Validate Base64 Audio data URI format
+  const matches = voiceNoteData.match(DATA_URI_REGEX);
+  if (!matches || matches.length !== 3) {
+    throw new ValidationError('Invalid voice note format. Expected a base64 audio data URI.');
+  }
 
-  const isAudio = allowedAudioTypes.some(t => mimeType.startsWith(t)) || mimeType.startsWith('audio/');
-  if (!isAudio) {
-    throw new Error(`Unsupported audio format: ${mimeType}. Allowed formats: webm, mp4, ogg, wav, mp3.`);
+  const mimeType = matches[1].toLowerCase();
+  const isAllowedAudio = ALLOWED_AUDIO_TYPES.some(
+    (allowed) => mimeType === allowed || mimeType.startsWith(`${allowed};`)
+  );
+  if (!isAllowedAudio) {
+    throw new ValidationError(
+      `Unsupported audio format: ${mimeType}. Allowed formats: webm, mp4, ogg, wav, mp3, aac, m4a.`
+    );
   }
 
   // 2. Validate maximum file size (10 MB limit)
   const buffer = Buffer.from(matches[2], 'base64');
-  const MAX_AUDIO_BYTES = 10 * 1024 * 1024; // 10MB
+  const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+  if (buffer.length === 0) {
+    throw new ValidationError('Voice note audio data cannot be empty.');
+  }
   if (buffer.length > MAX_AUDIO_BYTES) {
-    throw new Error('Voice note exceeds 10MB limit.');
+    throw new ValidationError('Voice note exceeds 10MB limit.');
   }
 
   // 3. Generate safe unique filename
@@ -174,13 +219,17 @@ export const processVoiceNoteUpload = async (
   else if (mimeType.includes('ogg')) ext = 'ogg';
   else if (mimeType.includes('wav')) ext = 'wav';
   else if (mimeType.includes('mpeg') || mimeType.includes('mp3')) ext = 'mp3';
+  else if (mimeType.includes('aac')) ext = 'aac';
   else if (mimeType.includes('webm')) ext = 'webm';
 
-  const safeFileName = `voicenotes/${orderIdPrefix}_voice_${Date.now()}_${Math.floor(Math.random() * 100000)}.${ext}`;
+  const safeFileName = `voicenotes/${orderIdPrefix}_voice_${Date.now()}_${crypto.randomUUID().slice(0, 8)}.${ext}`;
 
   try {
     return await uploadToGCS(buffer, safeFileName, mimeType);
   } catch (err) {
+    if (err instanceof ValidationError) {
+      throw err;
+    }
     console.warn('⚠️ GCS voice note upload fallback to base64 data URI:', err);
     return voiceNoteData;
   }

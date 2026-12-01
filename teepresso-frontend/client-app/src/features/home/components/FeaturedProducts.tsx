@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
 import { API_BASE_URL } from '@/common/config/api';
@@ -18,50 +18,65 @@ interface Product {
 
 export function FeaturedProducts() {
   const { storefrontMode } = useStorefront();
-  const [featuredProducts, setFeaturedProducts] = useState<Product[]>([]);
+  const [allProducts, setAllProducts] = useState<Product[]>([]);
+  const [featuredIds, setFeaturedIds] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
 
   useEffect(() => {
+    let isMounted = true;
+
     const loadFeaturedCatalog = async () => {
       try {
-        // 1. Fetch settings to get chosen featured product IDs
-        const settingsRes = await fetch(`${API_BASE_URL}/settings`);
-        const settingsData = await settingsRes.json();
-        const featuredIds: string[] = Array.isArray(settingsData.settings?.featuredProductIds)
+        const [settingsData, productsData] = await Promise.all([
+          fetch(`${API_BASE_URL}/settings`).then(r => r.json()).catch(() => null),
+          fetch(`${API_BASE_URL}/products`).then(r => r.json()).catch(() => null),
+        ]);
+
+        if (!isMounted) return;
+
+        const nextFeaturedIds: string[] = Array.isArray(settingsData?.settings?.featuredProductIds)
           ? settingsData.settings.featuredProductIds
           : [];
+        const nextProducts: Product[] = Array.isArray(productsData?.products)
+          ? productsData.products
+          : [];
 
-        // 2. Fetch all products from DB
-        const productsRes = await fetch(`${API_BASE_URL}/products`);
-        const productsData = await productsRes.json();
-        const allProducts: Product[] = Array.isArray(productsData.products) ? productsData.products : [];
-        const eligibleProducts = storefrontMode === 'STANDARD'
-          ? allProducts.filter(p => (p.category || '').toLowerCase() !== 'kurtas' && (p.category || '').toLowerCase() !== 'kurta')
-          : allProducts;
-
-        // 3. Filter to featured products in their specified order
-        let displayed: Product[] = [];
-        if (featuredIds.length > 0) {
-          displayed = featuredIds
-            .map(id => eligibleProducts.find(p => p.id === id))
-            .filter((p): p is Product => !!p);
-        }
-
-        // 4. Fallback if no products are marked as featured yet: show top 6 products
-        if (displayed.length === 0 && eligibleProducts.length > 0) {
-          displayed = eligibleProducts.slice(0, 6);
-        }
-
-        setFeaturedProducts(displayed);
+        setFeaturedIds(nextFeaturedIds);
+        setAllProducts(nextProducts);
       } catch (err) {
         console.error('Failed to load featured products for catalog section:', err);
       } finally {
-        setLoading(false);
+        if (isMounted) setLoading(false);
       }
     };
 
     loadFeaturedCatalog();
+    return () => {
+      isMounted = false;
+    };
   }, []);
+
+  const featuredProducts = useMemo(() => {
+    const eligibleProducts = storefrontMode === 'STANDARD'
+      ? allProducts.filter(p => {
+          const cat = (p.category || '').toLowerCase();
+          return cat !== 'kurtas' && cat !== 'kurta';
+        })
+      : allProducts;
+
+    let displayed: Product[] = [];
+    if (featuredIds.length > 0) {
+      displayed = featuredIds
+        .map(id => eligibleProducts.find(p => p.id === id))
+        .filter((p): p is Product => !!p);
+    }
+
+    if (displayed.length === 0 && eligibleProducts.length > 0) {
+      displayed = eligibleProducts.slice(0, 6);
+    }
+
+    return displayed;
+  }, [allProducts, featuredIds, storefrontMode]);
 
   return (
     <section className={styles.section}>
@@ -83,9 +98,9 @@ export function FeaturedProducts() {
         ) : (
           <div className={styles.simpleGrid}>
             {featuredProducts.map((product) => (
-              <Link 
-                key={product.id} 
-                href={`/product/${product.id}`} 
+              <Link
+                key={product.id}
+                href={`/product/${product.id}`}
                 className={styles.simpleCard}
               >
                 <div className={styles.cardImageWrapper}>
@@ -107,9 +122,9 @@ export function FeaturedProducts() {
       </div>
 
       {/* Faint Background Sewing Machine Illustration */}
-      <svg 
-        className={styles.sewingMachineBg} 
-        viewBox="0 0 200 150" 
+      <svg
+        className={styles.sewingMachineBg}
+        viewBox="0 0 200 150"
         fill="currentColor"
       >
         <path d="M20,130 L180,130 C182,130 185,128 185,125 L185,120 L15,120 L15,125 C15,128 18,130 20,130 Z" />

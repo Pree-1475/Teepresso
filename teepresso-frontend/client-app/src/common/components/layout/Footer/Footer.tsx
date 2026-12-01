@@ -54,7 +54,7 @@ export function Footer() {
             <ul className={styles.linkList}>
               <li><Link href="/how-it-works">How It Works</Link></li>
               <li><Link href="/faq">FAQ & Assistance</Link></li>
-              <li><Link href="/track-order">Track Order</Link></li>
+              <li><Link href="/my-orders">Track Order</Link></li>
             </ul>
           </div>
 
@@ -65,10 +65,10 @@ export function Footer() {
               Subscribe to get group discounts and festive printing updates.
             </p>
             <form className={styles.form} onSubmit={(e) => e.preventDefault()}>
-              <input 
-                type="email" 
-                placeholder="Enter your email" 
-                className={styles.input} 
+              <input
+                type="email"
+                placeholder="Enter your email"
+                className={styles.input}
                 required
               />
               <button type="submit" className={styles.button}>Subscribe</button>
@@ -81,8 +81,8 @@ export function Footer() {
             &copy; {currentYear} Teepresso. All rights reserved.
           </p>
           <div className={styles.legalLinks}>
-            <Link href="/privacy">Privacy Policy</Link>
-            <Link href="/terms">Terms of Service</Link>
+            <Link href="/faq#privacy">Privacy Policy</Link>
+            <Link href="/faq#terms">Terms of Service</Link>
           </div>
         </div>
       </div>

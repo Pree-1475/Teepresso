@@ -57,10 +57,10 @@ export const updateInventoryItemController = async (req: Request, res: Response)
 
     await sql`
       UPDATE inventory
-      SET "stockLevel" = COALESCE(${stockLevel}, "stockLevel"),
-          "reorderPoint" = COALESCE(${reorderPoint}, "reorderPoint"),
-          "unitPrice" = COALESCE(${unitPrice}, "unitPrice"),
-          supplier = COALESCE(${supplier}, supplier),
+      SET "stockLevel" = COALESCE(${stockLevel ?? null}, "stockLevel"),
+          "reorderPoint" = COALESCE(${reorderPoint ?? null}, "reorderPoint"),
+          "unitPrice" = COALESCE(${unitPrice ?? null}, "unitPrice"),
+          supplier = COALESCE(${supplier ?? null}, supplier),
           "lastRestocked" = ${lastRestocked}
       WHERE id = ${String(id)}
     `;

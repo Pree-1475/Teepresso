@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Plus, Edit2, Trash2, Save, X, GripVertical, ChevronUp, ChevronDown, Upload } from 'lucide-react';
 import styles from '../products/ProductsAdminPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 
 interface PatternSnippet {
@@ -33,7 +33,7 @@ export function PatternsSnippetPage() {
 
   const fetchPatterns = () => {
     setLoading(true);
-    fetch(`${API_BASE_URL}/patterns`)
+    adminFetch(`${API_BASE_URL}/patterns`)
       .then(res => res.json())
       .then(data => {
         if (data.success && Array.isArray(data.patterns)) {
@@ -78,7 +78,7 @@ export function PatternsSnippetPage() {
         : `${API_BASE_URL}/patterns`;
       const method = isEdit ? 'PUT' : 'POST';
 
-      const res = await fetch(url, {
+      const res = await adminFetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -122,7 +122,7 @@ export function PatternsSnippetPage() {
     if (!deleteTarget) return;
 
     try {
-      const res = await fetch(`${API_BASE_URL}/patterns/${deleteTarget.id}`, {
+      const res = await adminFetch(`${API_BASE_URL}/patterns/${deleteTarget.id}`, {
         method: 'DELETE'
       });
       const data = await res.json();
@@ -184,7 +184,7 @@ export function PatternsSnippetPage() {
   const saveOrder = async (orderedList: PatternSnippet[]) => {
     try {
       const orderedIds = orderedList.map(p => p.id);
-      await fetch(`${API_BASE_URL}/patterns/reorder`, {
+      await adminFetch(`${API_BASE_URL}/patterns/reorder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ orderedIds })

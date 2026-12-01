@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Search, Edit2, Trash2, CheckCircle2, XCircle, Sparkles, AlertCircle, RefreshCw, Server, WifiOff } from 'lucide-react';
 import styles from './CombosAdminPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 import { AddEditComboModal } from './AddEditComboModal';
 
 // Source-of-truth default combos
@@ -145,7 +145,7 @@ export function CombosAdminPage() {
   // Helper for safe JSON fetching
   const safeFetchJson = async (url: string) => {
     try {
-      const res = await fetch(url);
+      const res = await adminFetch(url);
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
         return { ok: false, status: res.status, error: `Endpoint returned non-JSON (${res.status})` };
@@ -205,20 +205,28 @@ export function CombosAdminPage() {
   }, []);
 
   const handleToggleActive = async (comboId: string) => {
+    const previous = combos;
     const updated = combos.map((c) =>
       c.id === comboId ? { ...c, isActive: !c.isActive } : c
     );
     setCombos(updated);
-    try {
-      localStorage.setItem('teepresso_admin_combos', JSON.stringify(updated));
-    } catch (_) {}
 
     try {
-      await fetch(`${API_BASE_URL}/combos/${comboId}/toggle-active`, {
+      const res = await adminFetch(`${API_BASE_URL}/combos/${comboId}/toggle-active`, {
         method: 'PATCH',
       });
-    } catch (err) {
-      console.warn('Backend toggle skipped in offline mode:', err);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setCombos(previous);
+        alert(data?.message || `Failed to toggle combo status (${res.status})`);
+        return;
+      }
+      try {
+        localStorage.setItem('teepresso_admin_combos', JSON.stringify(updated));
+      } catch (_) {}
+    } catch (err: any) {
+      setCombos(previous);
+      alert(err?.message || 'Network error toggling combo status');
     }
   };
 
@@ -227,18 +235,26 @@ export function CombosAdminPage() {
       return;
     }
 
+    const previous = combos;
     const updated = combos.filter((c) => c.id !== comboId);
     setCombos(updated);
-    try {
-      localStorage.setItem('teepresso_admin_combos', JSON.stringify(updated));
-    } catch (_) {}
 
     try {
-      await fetch(`${API_BASE_URL}/combos/${comboId}`, {
+      const res = await adminFetch(`${API_BASE_URL}/combos/${comboId}`, {
         method: 'DELETE'
       });
-    } catch (err) {
-      console.warn('Backend delete skipped in offline mode:', err);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setCombos(previous);
+        alert(data?.message || `Failed to delete combo (${res.status})`);
+        return;
+      }
+      try {
+        localStorage.setItem('teepresso_admin_combos', JSON.stringify(updated));
+      } catch (_) {}
+    } catch (err: any) {
+      setCombos(previous);
+      alert(err?.message || 'Network error deleting combo');
     }
   };
 

@@ -80,13 +80,13 @@ export function ProductsPage() {
 
   return (
     <div className={styles.pageContainer}>
-      
+
       {/* 1. Compact Page Hero */}
       <section className={styles.heroSection}>
         <div className="container">
           <span className={styles.heroSubtitle}>Teepresso Live Catalog</span>
           <h1 className={styles.heroTitle}>Custom Apparel, Made for Your Group</h1>
-          
+
           <div className={styles.heroTrustBadges}>
             <div className={styles.badgeItem}>
               <ShieldCheck size={16} color="var(--color-primary-600)" /> 100% Quality Guaranteed
@@ -123,7 +123,7 @@ export function ProductsPage() {
       </div>
 
       <div className="container">
-        
+
         {error && (
           <div style={{ padding: '16px', backgroundColor: '#fee2e2', color: '#b91c1c', borderRadius: '8px', marginBottom: '24px', fontWeight: 600 }}>
             {error}
@@ -138,7 +138,7 @@ export function ProductsPage() {
         ) : filteredProducts.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '64px', backgroundColor: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)' }}>
             <Package size={48} color="#9ca3af" style={{ margin: '0 auto 16px auto' }} />
-            <h3>No products found in category "{selectedCategory}"</h3>
+            <h3>No products found in category &quot;{selectedCategory}&quot;</h3>
             <p style={{ color: '#6b7280', marginTop: '4px' }}>Select another category or refresh the catalog.</p>
           </div>
         ) : (
@@ -182,11 +182,19 @@ export function ProductsPage() {
           <p className={styles.quoteCtaDesc}>
             Tell us your group size, budget, and event dates. Our team will guide you to the perfect fabric, print method, and quantity discounts.
           </p>
-          <Link to="/festive">
-            <Button variant="primary" size="lg" rightIcon={<ArrowRight size={18} />}>
-              Explore Festive Collection
-            </Button>
-          </Link>
+          {storefrontMode === 'FESTIVE' ? (
+            <Link to="/festive">
+              <Button variant="primary" size="lg" rightIcon={<ArrowRight size={18} />}>
+                Explore Festive Collection
+              </Button>
+            </Link>
+          ) : (
+            <Link to="/how-it-works">
+              <Button variant="primary" size="lg" rightIcon={<ArrowRight size={18} />}>
+                See How It Works
+              </Button>
+            </Link>
+          )}
         </div>
 
       </div>

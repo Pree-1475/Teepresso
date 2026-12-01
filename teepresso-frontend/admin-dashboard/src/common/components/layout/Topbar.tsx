@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { Search, Radio, PanelRight, Command } from 'lucide-react';
 import { CmdKModal } from './CmdKModal';
 import styles from './Topbar.module.css';
+import { getStoredAdminUser } from '@/common/config/api';
 
 interface TopbarProps {
   onToggleRightPanel: () => void;
@@ -30,8 +31,7 @@ export function Topbar({ onToggleRightPanel, rightPanelOpen }: TopbarProps) {
     }
   };
 
-  const userStr = localStorage.getItem('teepresso_user');
-  const user = userStr ? JSON.parse(userStr) : { role: 'admin', name: 'Production Manager' };
+  const user = getStoredAdminUser() || { role: 'admin', name: 'Production Manager' };
 
   return (
     <>

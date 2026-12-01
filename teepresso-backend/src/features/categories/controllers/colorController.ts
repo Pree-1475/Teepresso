@@ -1,9 +1,10 @@
+import crypto from 'crypto';
 import { Request, Response } from 'express';
 import { sql } from '../../../config/db.js';
 
 export const getColorsController = async (_req: Request, res: Response): Promise<void> => {
   try {
-    const colors = await sql`SELECT * FROM colors ORDER BY "createdAt" ASC`;
+    const colors = await sql`SELECT * FROM colors ORDER BY "displayOrder" ASC, "createdAt" ASC`;
     res.json({ success: true, colors });
   } catch (err) {
     console.error('Error fetching colors:', err);
@@ -13,38 +14,45 @@ export const getColorsController = async (_req: Request, res: Response): Promise
 
 export const createColorController = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { name, hex } = req.body;
-    if (!name || !hex) {
+    const { name, hex, displayOrder } = req.body;
+    if (!name || !hex || typeof name !== 'string' || typeof hex !== 'string') {
       res.status(400).json({ success: false, message: 'Color name and hex code are required' });
       return;
     }
 
-    const id = `col_${Date.now()}`;
+    const cleanName = name.trim();
     const cleanHex = hex.trim().toLowerCase();
+    const id = `col_${crypto.randomUUID()}`;
 
-    const existing = await sql`SELECT * FROM colors WHERE hex = ${cleanHex} OR name = ${name}`;
+    const existing = await sql`SELECT id FROM colors WHERE hex = ${cleanHex} OR name = ${cleanName}`;
     if (existing.length > 0) {
-      res.status(400).json({ success: false, message: `Color '${name}' (${hex}) already exists` });
+      res.status(409).json({ success: false, message: `Color '${cleanName}' (${cleanHex}) already exists` });
       return;
     }
 
-    await sql`
-      INSERT INTO colors (id, name, hex)
-      VALUES (${id}, ${name}, ${cleanHex})
+    const orderVal = Number.isFinite(Number(displayOrder)) ? Number(displayOrder) : 0;
+
+    const inserted = await sql`
+      INSERT INTO colors (id, name, hex, "displayOrder")
+      VALUES (${id}, ${cleanName}, ${cleanHex}, ${orderVal})
+      RETURNING *
     `;
 
-    const newColor = { id, name, hex: cleanHex };
-    res.status(201).json({ success: true, color: newColor });
-  } catch (err) {
+    res.status(201).json({ success: true, color: inserted[0] });
+  } catch (err: any) {
+    if (err?.code === '23505') {
+      res.status(409).json({ success: false, message: 'Color already exists' });
+      return;
+    }
     console.error('Error creating color:', err);
-    res.status(500).json({ success: false, message: (err as Error).message || 'Server error' });
+    res.status(500).json({ success: false, message: err.message || 'Server error' });
   }
 };
 
 export const updateColorController = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const { name, hex } = req.body;
+    const { name, hex, displayOrder } = req.body;
 
     const existing = await sql`SELECT * FROM colors WHERE id = ${String(id)}`;
     if (existing.length === 0) {
@@ -52,18 +60,26 @@ export const updateColorController = async (req: Request, res: Response): Promis
       return;
     }
 
-    const cleanHex = hex ? hex.trim().toLowerCase() : existing[0].hex;
+    const cleanHex = hex ? String(hex).trim().toLowerCase() : existing[0].hex;
+    const orderVal = displayOrder !== undefined && Number.isFinite(Number(displayOrder))
+      ? Number(displayOrder)
+      : null;
 
-    await sql`
+    const updated = await sql`
       UPDATE colors
       SET name = COALESCE(${name}, name),
-          hex = ${cleanHex}
+          hex = ${cleanHex},
+          "displayOrder" = COALESCE(${orderVal}, "displayOrder")
       WHERE id = ${String(id)}
+      RETURNING *
     `;
 
-    const updated = await sql`SELECT * FROM colors WHERE id = ${String(id)}`;
     res.json({ success: true, color: updated[0] });
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.code === '23505') {
+      res.status(409).json({ success: false, message: 'Color hex already exists' });
+      return;
+    }
     console.error('Error updating color:', err);
     res.status(500).json({ success: false, message: 'Server error' });
   }
@@ -72,21 +88,19 @@ export const updateColorController = async (req: Request, res: Response): Promis
 export const deleteColorController = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    
-    // First get the color to know its hex/name
+
     const color = await sql`SELECT * FROM colors WHERE id = ${String(id)}`;
     if (color.length === 0) {
       res.status(404).json({ success: false, message: 'Color not found' });
       return;
     }
-    
-    const hex = color[0].hex;
-    const name = color[0].name;
+
+    const hex = String(color[0].hex);
+    const name = String(color[0].name);
 
     const result = await sql`DELETE FROM colors WHERE id = ${String(id)} RETURNING id`;
-    
+
     if (result.length > 0) {
-      // Remove references from products where colors JSONB array contains this hex or name
       try {
         await sql`
           UPDATE products
@@ -95,8 +109,9 @@ export const deleteColorController = async (req: Request, res: Response): Promis
             FROM jsonb_array_elements_text(colors) elem
             WHERE elem <> ${hex} AND elem <> ${name}
           )
-          WHERE colors @> concat('"', ${hex}::text, '"')::jsonb 
-             OR colors @> concat('"', ${name}::text, '"')::jsonb
+          WHERE colors IS NOT NULL
+            AND jsonb_typeof(colors) = 'array'
+            AND (colors @> jsonb_build_array(${hex}::text) OR colors @> jsonb_build_array(${name}::text))
         `;
       } catch (cascadeErr) {
         console.error('Error cascading color deletion to products:', cascadeErr);
@@ -110,9 +125,23 @@ export const deleteColorController = async (req: Request, res: Response): Promis
   }
 };
 
-export const reorderColorsController = async (_req: Request, res: Response): Promise<void> => {
+export const reorderColorsController = async (req: Request, res: Response): Promise<void> => {
   try {
-    const colors = await sql`SELECT * FROM colors ORDER BY "createdAt" ASC`;
+    const { orderedIds } = req.body;
+    if (!Array.isArray(orderedIds)) {
+      res.status(400).json({ success: false, message: 'orderedIds array is required' });
+      return;
+    }
+
+    if (orderedIds.length > 0) {
+      await sql.transaction(
+        orderedIds.map((itemId: string, index: number) =>
+          sql`UPDATE colors SET "displayOrder" = ${index} WHERE id = ${String(itemId)}`
+        )
+      );
+    }
+
+    const colors = await sql`SELECT * FROM colors ORDER BY "displayOrder" ASC, "createdAt" ASC`;
     res.json({ success: true, colors });
   } catch (err) {
     console.error('Error reordering colors:', err);

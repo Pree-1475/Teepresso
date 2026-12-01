@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import '@/common/styles/globals.css';
 import { AuthProvider } from '@/features/auth/context/AuthContext';
 import { CartProvider } from '@/features/cart/context/CartContext';
@@ -44,6 +44,7 @@ export function App() {
               <Route path="/how-it-works" element={<HowItWorksPage />} />
               <Route path="/faq" element={<FAQPage />} />
               <Route path="/my-orders" element={<MyOrdersPage />} />
+              <Route path="/track-order" element={<Navigate to="/my-orders" replace />} />
               <Route path="/approve-mockup" element={<ApproveMockupPage />} />
               <Route path="/login" element={<LoginPage />} />
               <Route path="/register" element={<RegisterPage />} />

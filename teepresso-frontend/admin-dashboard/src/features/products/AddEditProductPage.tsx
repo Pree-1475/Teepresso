@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { ArrowLeft, Save, Trash2, Plus, Upload, X, Check } from 'lucide-react';
 import styles from './ProductsAdminPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 
 interface PriceTier {
@@ -92,7 +92,7 @@ export function AddEditProductPage() {
       
       try {
         // 1. Fetch Categories Snippet list
-        const catRes = await fetch(`${API_BASE_URL}/categories`);
+        const catRes = await adminFetch(`${API_BASE_URL}/categories`);
         const catData = await catRes.json();
         let loadedCats: Category[] = [];
         if (catData.success && Array.isArray(catData.categories)) {
@@ -101,14 +101,14 @@ export function AddEditProductPage() {
         }
 
         // 2. Fetch Colors Snippet list
-        const colRes = await fetch(`${API_BASE_URL}/colors`);
+        const colRes = await adminFetch(`${API_BASE_URL}/colors`);
         const colData = await colRes.json();
         if (colData.success && Array.isArray(colData.colors)) {
           setAvailableColors(colData.colors);
         }
 
         // 3. Fetch Sizes Snippet list
-        const sizeRes = await fetch(`${API_BASE_URL}/sizes`);
+        const sizeRes = await adminFetch(`${API_BASE_URL}/sizes`);
         const sizeData = await sizeRes.json();
         if (sizeData.success && Array.isArray(sizeData.sizes)) {
           setAvailableSizes(sizeData.sizes);
@@ -116,7 +116,7 @@ export function AddEditProductPage() {
 
         // 4. Fetch Patterns Snippet list
         try {
-          const patRes = await fetch(`${API_BASE_URL}/patterns`);
+          const patRes = await adminFetch(`${API_BASE_URL}/patterns`);
           const patData = await patRes.json();
           if (patData.success && Array.isArray(patData.patterns)) {
             setAvailablePatterns(patData.patterns);
@@ -127,7 +127,7 @@ export function AddEditProductPage() {
 
         // 4b. Fetch Settings to check featured status
         try {
-          const setRes = await fetch(`${API_BASE_URL}/settings`);
+          const setRes = await adminFetch(`${API_BASE_URL}/settings`);
           const setData = await setRes.json();
           if (setData.success && Array.isArray(setData.settings?.featuredProductIds)) {
             if (id && setData.settings.featuredProductIds.includes(id)) {
@@ -142,9 +142,9 @@ export function AddEditProductPage() {
         if (isEditMode && id) {
           let prod: any = null;
           try {
-            const prodRes = await fetch(`${API_BASE_URL}/products/${id}`);
+            const prodRes = await adminFetch(`${API_BASE_URL}/products/${id}`);
             const prodData = await prodRes.json();
-            if (prodData.success && prodData.product) {
+            if (prodRes.ok && prodData.success && prodData.product) {
               prod = prodData.product;
             }
           } catch (e) {
@@ -153,10 +153,10 @@ export function AddEditProductPage() {
 
           if (!prod) {
             try {
-              const allRes = await fetch(`${API_BASE_URL}/products`);
+              const allRes = await adminFetch(`${API_BASE_URL}/products`);
               const allData = await allRes.json();
-              if (allData.success && Array.isArray(allData.products)) {
-                prod = allData.products.find((p: any) => p.id === id || p.name?.toLowerCase().includes(id.toLowerCase())) || allData.products[0];
+              if (allRes.ok && allData.success && Array.isArray(allData.products)) {
+                prod = allData.products.find((p: any) => p.id === id) || null;
               }
             } catch (e) {
               console.error('Error fetching fallback product:', e);
@@ -403,18 +403,18 @@ export function AddEditProductPage() {
         : `${API_BASE_URL}/products`;
       const method = isEditMode ? 'PUT' : 'POST';
 
-      const res = await fetch(url, {
+      const res = await adminFetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(productPayload)
       });
       const data = await res.json();
 
-      if (data.success) {
+      if (res.ok && data.success) {
         // Sync featured status in settings
         try {
           const productId = isEditMode ? id : (data.product?.id || productPayload.id);
-          const setRes = await fetch(`${API_BASE_URL}/settings`);
+          const setRes = await adminFetch(`${API_BASE_URL}/settings`);
           const setData = await setRes.json();
           let currentFeatured: string[] = [];
           if (setData.success && Array.isArray(setData.settings?.featuredProductIds)) {
@@ -428,7 +428,7 @@ export function AddEditProductPage() {
           } else {
             updatedFeatured = currentFeatured.filter((pid: string) => pid !== productId);
           }
-          await fetch(`${API_BASE_URL}/settings`, {
+          await adminFetch(`${API_BASE_URL}/settings`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ key: 'featuredProductIds', value: updatedFeatured })
@@ -453,11 +453,11 @@ export function AddEditProductPage() {
     setShowDeleteModal(false);
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/products/${id}`, {
+      const res = await adminFetch(`${API_BASE_URL}/products/${id}`, {
         method: 'DELETE'
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         navigate('/products');
       } else {
         setError(data.message || 'Failed to delete product');
@@ -536,10 +536,10 @@ export function AddEditProductPage() {
       {/* Title Bar */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '32px' }}>
         <div>
-          <h1 className={styles.title}>{isEditMode ? `Editing: ${formData.name}` : 'Add New Product'}</h1>
+          <h1 className={styles.title}>{isEditMode ? `Editing: ${formData.name || id}` : 'Add New Product'}</h1>
           <p className={styles.subtitle}>Configure custom options, volume prices, and presentation assets</p>
         </div>
-        {isEditMode && (
+        {isEditMode && formData.id && (
           <button 
             type="button" 
             onClick={() => setShowDeleteModal(true)}
@@ -551,6 +551,17 @@ export function AddEditProductPage() {
         )}
       </div>
 
+      {error && (
+        <div style={{ padding: '12px 16px', backgroundColor: 'var(--color-status-danger-bg)', borderLeft: '4px solid var(--color-status-danger)', color: 'var(--color-status-danger)', borderRadius: 'var(--radius-sm)', marginBottom: '24px', fontWeight: 600 }}>
+          {error}
+        </div>
+      )}
+
+      {isEditMode && !loading && !formData.id ? (
+        <div style={{ padding: '24px', backgroundColor: 'var(--color-surface-white)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }}>
+          <Link to="/products" className="erp-btn-secondary">Back to Product Catalog</Link>
+        </div>
+      ) : (
       <form onSubmit={handleSubmit}>
         
         {/* Basic Info panel */}
@@ -1013,8 +1024,8 @@ export function AddEditProductPage() {
             <div style={{ borderTop: '1px solid var(--color-border)', paddingTop: '20px', marginTop: '20px' }}>
               <label className={styles.formLabel}>Inventory Stock Management</label>
               
-              {!formData.requiresSizes && !formData.requiresColors ? (
-                // 1. Flat Stock Level Editor (No colors, no sizes)
+              {!formData.requiresSizes && !formData.requiresColors && !formData.requiresPatterns ? (
+                // 1. Flat Stock Level Editor (No colors, no patterns, no sizes)
                 <div style={{ marginTop: '8px' }}>
                   <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                     <input
@@ -1029,56 +1040,8 @@ export function AddEditProductPage() {
                   </div>
                   <span className={styles.formHelp}>Enter overall available stock count for this single-sized accessory item.</span>
                 </div>
-              ) : !formData.requiresSizes && formData.requiresColors ? (
-                // 2. Color-only Stock Level Editor (No sizes)
-                <div style={{ marginTop: '8px' }}>
-                  {selectedColors.length === 0 ? (
-                    <p style={{ margin: 0, fontSize: '12px', color: 'var(--color-status-warning)', fontWeight: 600 }}>
-                      ⚠️ Please select available colors above to configure color-specific stock levels.
-                    </p>
-                  ) : (
-                    <div>
-                      <span className={styles.formHelp} style={{ marginBottom: '12px', display: 'block' }}>Enter the stock count for each color variant:</span>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: '12px' }}>
-                        {selectedColors.map(color => {
-                          const colName = availableColors.find(c => c.hex === color)?.name || 'Color';
-                          return (
-                            <div 
-                              key={color} 
-                              style={{ 
-                                display: 'flex', 
-                                flexDirection: 'column', 
-                                gap: '6px', 
-                                backgroundColor: 'var(--color-surface-hover)', 
-                                padding: '10px 14px', 
-                                borderRadius: '4px', 
-                                border: '1px solid var(--color-border)' 
-                              }}
-                            >
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: color, border: '1px solid rgba(0,0,0,0.1)' }} />
-                                <span style={{ fontSize: '11px', fontWeight: 'bold', color: 'var(--color-text-muted)' }}>{colName}</span>
-                              </div>
-                              <input
-                                type="number"
-                                placeholder="0"
-                                value={sizesStock[color] !== undefined ? sizesStock[color] : 100}
-                                onChange={e => {
-                                  const val = Math.max(0, Number(e.target.value));
-                                  setSizesStock(prev => ({ ...prev, [color]: val }));
-                                }}
-                                className={styles.formInput}
-                                style={{ padding: '4px 6px', fontSize: '12px', width: '100%', margin: 0 }}
-                              />
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
               ) : formData.requiresColors && formData.requiresPatterns && formData.requiresSizes ? (
-                // 3-WAY RELATION STOCK MATRIX EDITOR: Color + Pattern + Size
+                // 2. 3-WAY RELATION STOCK MATRIX EDITOR: Color + Pattern + Size
                 <div style={{ marginTop: '8px' }}>
                   {selectedSizes.length === 0 || selectedColors.length === 0 || selectedPatterns.length === 0 ? (
                     <p style={{ margin: 0, fontSize: '12px', color: 'var(--color-status-warning)', fontWeight: 600 }}>
@@ -1136,8 +1099,98 @@ export function AddEditProductPage() {
                     </div>
                   )}
                 </div>
-              ) : formData.requiresColors ? (
-                // Color + Size variant Stock Level Editor (Both enabled)
+              ) : formData.requiresColors && formData.requiresPatterns ? (
+                // 3. Color + Pattern Stock Matrix Editor (No sizes)
+                <div style={{ marginTop: '8px' }}>
+                  {selectedColors.length === 0 || selectedPatterns.length === 0 ? (
+                    <p style={{ margin: 0, fontSize: '12px', color: 'var(--color-status-warning)', fontWeight: 600 }}>
+                      ⚠️ Please select both colors and patterns above to configure variant stock levels.
+                    </p>
+                  ) : (
+                    <div>
+                      <span className={styles.formHelp} style={{ marginBottom: '16px', display: 'block' }}>Enter stock counts for each active Color + Pattern combination:</span>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                        {selectedColors.map(color => {
+                          const colName = availableColors.find(c => c.hex === color)?.name || 'Color';
+                          return (
+                            <div key={color} style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', padding: '16px', backgroundColor: 'rgba(255,255,255,0.01)' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
+                                <span style={{ width: '12px', height: '12px', borderRadius: '50%', backgroundColor: color, border: '1px solid rgba(0,0,0,0.15)' }} />
+                                <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--color-text-title)' }}>{colName} Patterns</span>
+                              </div>
+                              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: '12px' }}>
+                                {selectedPatterns.map(pattern => {
+                                  const key = `${color}_${pattern}`;
+                                  return (
+                                    <div key={pattern} style={{ display: 'flex', flexDirection: 'column', gap: '6px', backgroundColor: 'var(--color-surface-hover)', padding: '10px 14px', borderRadius: '4px', border: '1px solid var(--color-border)' }}>
+                                      <span style={{ fontSize: '11px', fontWeight: 'bold', color: 'var(--color-primary-light)' }}>{pattern}</span>
+                                      <input
+                                        type="number"
+                                        placeholder="0"
+                                        value={sizesStock[key] !== undefined ? sizesStock[key] : 100}
+                                        onChange={e => {
+                                          const val = Math.max(0, Number(e.target.value));
+                                          setSizesStock(prev => ({ ...prev, [key]: val }));
+                                        }}
+                                        className={styles.formInput}
+                                        style={{ padding: '4px 6px', fontSize: '12px', width: '100%', margin: 0 }}
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : formData.requiresPatterns && formData.requiresSizes ? (
+                // 4. Pattern + Size Stock Matrix Editor (No colors)
+                <div style={{ marginTop: '8px' }}>
+                  {selectedPatterns.length === 0 || selectedSizes.length === 0 ? (
+                    <p style={{ margin: 0, fontSize: '12px', color: 'var(--color-status-warning)', fontWeight: 600 }}>
+                      ⚠️ Please select both patterns and sizes above to configure variant stock levels.
+                    </p>
+                  ) : (
+                    <div>
+                      <span className={styles.formHelp} style={{ marginBottom: '16px', display: 'block' }}>Enter stock counts for each active Pattern + Size combination:</span>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                        {selectedPatterns.map(pattern => (
+                          <div key={pattern} style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', padding: '16px', backgroundColor: 'var(--color-surface-hover)' }}>
+                            <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--color-primary-light)', display: 'block', marginBottom: '10px' }}>
+                              Pattern: {pattern}
+                            </span>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: '10px' }}>
+                              {selectedSizes.map(sz => {
+                                const key = `${pattern}_${sz}`;
+                                return (
+                                  <div key={sz} style={{ display: 'flex', flexDirection: 'column', gap: '6px', backgroundColor: 'rgba(0,0,0,0.2)', padding: '10px 12px', borderRadius: '4px', border: '1px solid var(--color-border)' }}>
+                                    <span style={{ fontSize: '11px', fontWeight: 'bold', color: 'var(--color-text-muted)' }}>Size {sz}</span>
+                                    <input
+                                      type="number"
+                                      placeholder="0"
+                                      value={sizesStock[key] !== undefined ? sizesStock[key] : 100}
+                                      onChange={e => {
+                                        const val = Math.max(0, Number(e.target.value));
+                                        setSizesStock(prev => ({ ...prev, [key]: val }));
+                                      }}
+                                      className={styles.formInput}
+                                      style={{ padding: '4px 6px', fontSize: '12px', width: '100%', margin: 0 }}
+                                    />
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : formData.requiresColors && formData.requiresSizes ? (
+                // 5. Color + Size variant Stock Level Editor
                 <div style={{ marginTop: '8px' }}>
                   {selectedSizes.length === 0 || selectedColors.length === 0 ? (
                     <p style={{ margin: 0, fontSize: '12px', color: 'var(--color-status-warning)', fontWeight: 600 }}>
@@ -1197,8 +1250,98 @@ export function AddEditProductPage() {
                     </div>
                   )}
                 </div>
+              ) : formData.requiresColors ? (
+                // 6. Color-only Stock Level Editor
+                <div style={{ marginTop: '8px' }}>
+                  {selectedColors.length === 0 ? (
+                    <p style={{ margin: 0, fontSize: '12px', color: 'var(--color-status-warning)', fontWeight: 600 }}>
+                      ⚠️ Please select available colors above to configure color-specific stock levels.
+                    </p>
+                  ) : (
+                    <div>
+                      <span className={styles.formHelp} style={{ marginBottom: '12px', display: 'block' }}>Enter the stock count for each color variant:</span>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: '12px' }}>
+                        {selectedColors.map(color => {
+                          const colName = availableColors.find(c => c.hex === color)?.name || 'Color';
+                          return (
+                            <div 
+                              key={color} 
+                              style={{ 
+                                display: 'flex', 
+                                flexDirection: 'column', 
+                                gap: '6px', 
+                                backgroundColor: 'var(--color-surface-hover)', 
+                                padding: '10px 14px', 
+                                borderRadius: '4px', 
+                                border: '1px solid var(--color-border)' 
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: color, border: '1px solid rgba(0,0,0,0.1)' }} />
+                                <span style={{ fontSize: '11px', fontWeight: 'bold', color: 'var(--color-text-muted)' }}>{colName}</span>
+                              </div>
+                              <input
+                                type="number"
+                                placeholder="0"
+                                value={sizesStock[color] !== undefined ? sizesStock[color] : 100}
+                                onChange={e => {
+                                  const val = Math.max(0, Number(e.target.value));
+                                  setSizesStock(prev => ({ ...prev, [color]: val }));
+                                }}
+                                className={styles.formInput}
+                                style={{ padding: '4px 6px', fontSize: '12px', width: '100%', margin: 0 }}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : formData.requiresPatterns ? (
+                // 7. Pattern-only Stock Level Editor
+                <div style={{ marginTop: '8px' }}>
+                  {selectedPatterns.length === 0 ? (
+                    <p style={{ margin: 0, fontSize: '12px', color: 'var(--color-status-warning)', fontWeight: 600 }}>
+                      ⚠️ Please select available patterns above to configure pattern-specific stock levels.
+                    </p>
+                  ) : (
+                    <div>
+                      <span className={styles.formHelp} style={{ marginBottom: '12px', display: 'block' }}>Enter the stock count for each pattern variant:</span>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: '12px' }}>
+                        {selectedPatterns.map(pattern => (
+                          <div
+                            key={pattern}
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '6px',
+                              backgroundColor: 'var(--color-surface-hover)',
+                              padding: '10px 14px',
+                              borderRadius: '4px',
+                              border: '1px solid var(--color-border)'
+                            }}
+                          >
+                            <span style={{ fontSize: '11px', fontWeight: 'bold', color: 'var(--color-primary-light)' }}>{pattern}</span>
+                            <input
+                              type="number"
+                              placeholder="0"
+                              value={sizesStock[pattern] !== undefined ? sizesStock[pattern] : 100}
+                              onChange={e => {
+                                const val = Math.max(0, Number(e.target.value));
+                                setSizesStock(prev => ({ ...prev, [pattern]: val }));
+                              }}
+                              className={styles.formInput}
+                              style={{ padding: '4px 6px', fontSize: '12px', width: '100%', margin: 0 }}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
               ) : (
-                // 4. Size-only Stock Level Grid (No Colors)
+                // 8. Size-only Stock Level Grid (No Colors, No Patterns)
                 <div style={{ marginTop: '8px' }}>
                   {selectedSizes.length === 0 ? (
                     <p style={{ margin: 0, fontSize: '12px', color: 'var(--color-status-warning)', fontWeight: 600 }}>
@@ -1306,6 +1449,7 @@ export function AddEditProductPage() {
         </div>
 
       </form>
+      )}
 
       {/* CUSTOM DELETE CONFIRMATION MODAL OVERLAY */}
       {showDeleteModal && (

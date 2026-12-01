@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Plus, Trash2, Sparkles, AlertCircle } from 'lucide-react';
 import styles from './AddEditComboModal.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 interface ProductItem {
   id: string;
@@ -164,47 +164,21 @@ export function AddEditComboModal({ combo, products, onClose, onSave }: AddEditC
         : `${API_BASE_URL}/combos`;
       const method = isEditing ? 'PUT' : 'POST';
 
-      let serverCombo: any = null;
+      const res = await adminFetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
 
-      try {
-        const res = await fetch(url, {
-          method,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
 
-        const contentType = res.headers.get('content-type') || '';
-        if (contentType.includes('application/json')) {
-          const data = await res.json();
-          if (data.success && data.combo) {
-            serverCombo = data.combo;
-          }
-        }
-      } catch (netErr) {
-        console.warn('Backend unavailable, saving combo locally:', netErr);
+      if (!res.ok || !data?.success || !data?.combo) {
+        setError(data?.message || `Failed to save combo (${res.status})`);
+        return;
       }
 
-      // If server responded, use it; otherwise build combo object locally for instant response
-      const resolvedCombo = serverCombo || {
-        id: isEditing ? combo.id : `combo-${Date.now()}`,
-        ...payload,
-        items: payload.items.map((it, idx) => {
-          const prod = products.find((p) => p.id === it.productId);
-          return {
-            id: `ci-${idx}-${Date.now()}`,
-            ...it,
-            product: prod || {
-              id: it.productId,
-              name: it.productId,
-              category: 'Merch',
-              startingPrice: 399,
-              image: 'https://images.unsplash.com/photo-1521572267360-ee0c2909d518?w=600&auto=format&fit=crop&q=80'
-            }
-          };
-        })
-      };
-
-      onSave(resolvedCombo);
+      onSave(data.combo);
     } catch (err: any) {
       console.error(err);
       setError(err.message || 'Error saving combo');

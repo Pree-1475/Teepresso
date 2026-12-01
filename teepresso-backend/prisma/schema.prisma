@@ -12,6 +12,7 @@ model User {
   name          String
   email         String   @unique
   phone         String?
+  password      String?
   orgName       String?
   orgType       String?
   totalOrders   Int      @default(0)
@@ -42,10 +43,13 @@ model Order {
   paymentDetails           Json?
   mockupUrl                String?
   mockupStatus             String?
+  revisionNote             String?
   softCopyUrl              String?
   hasWatermark             Boolean  @default(true)
   whatsappNotificationSent Boolean  @default(false)
   dispatchDetails          Json?
+  deliveryAddress          String?
+  approvalToken            String?
   notes                    String?
   items                    Json?
   voiceNoteUrl             String?
@@ -65,6 +69,7 @@ model Product {
   sizes               Json?
   patterns            Json?
   image               String?
+  gallery             Json?
   popularFor          String?
   requiresSizes       Boolean  @default(true)
   requiresColors      Boolean  @default(true)
@@ -108,35 +113,39 @@ model Attendance {
 }
 
 model Category {
-  id          String   @id @default(uuid())
-  name        String   @unique
-  slug        String   @unique
-  image       String?
-  description String?
-  createdAt   DateTime @default(now())
+  id           String   @id @default(uuid())
+  name         String   @unique
+  slug         String   @unique
+  image        String?
+  description  String?
+  displayOrder Int      @default(0)
+  createdAt    DateTime @default(now())
 }
 
 model Color {
-  id        String   @id @default(uuid())
-  name      String
-  hex       String   @unique
-  createdAt DateTime @default(now())
+  id           String   @id @default(uuid())
+  name         String
+  hex          String   @unique
+  displayOrder Int      @default(0)
+  createdAt    DateTime @default(now())
 }
 
 model Size {
-  id        String   @id @default(uuid())
-  name      String
-  category  String
-  chest     String?
-  length    String?
-  createdAt DateTime @default(now())
+  id           String   @id @default(uuid())
+  name         String
+  category     String
+  chest        String?
+  length       String?
+  displayOrder Int      @default(0)
+  createdAt    DateTime @default(now())
 }
 
 model Pattern {
-  id        String   @id @default(uuid())
-  name      String   @unique
-  image     String?
-  createdAt DateTime @default(now())
+  id           String   @id @default(uuid())
+  name         String   @unique
+  image        String?
+  displayOrder Int      @default(0)
+  createdAt    DateTime @default(now())
 }
 
 model Setting {
@@ -145,4 +154,21 @@ model Setting {
   value     Json
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+model Combo {
+  id            String   @id @default(uuid())
+  name          String
+  subtitle      String?
+  description   String?
+  isPopular     Boolean  @default(false)
+  isActive      Boolean  @default(true)
+  items         Json     @default("[]")
+  originalPrice Int      @default(0)
+  comboPrice    Int      @default(0)
+  savings       Int      @default(0)
+  sizePricing   Json?    @default("{}")
+  displayOrder  Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 }

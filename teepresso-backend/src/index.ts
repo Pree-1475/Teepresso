@@ -1,9 +1,10 @@
 import express from 'express';
 import cors from 'cors';
 import { config } from './config/index.js';
-import { initNeonDatabase } from './config/db.js';
+import { ensureDbInitialized, initNeonDatabase } from './config/db.js';
+import { requireAuth, requireRole } from './config/auth.js';
 import authRoutes from './features/auth/routes/authRoutes.js';
-import { getCustomersController } from './features/auth/controllers/authController.js';
+import { createCustomerController, getCustomersController } from './features/auth/controllers/authController.js';
 import orderRoutes from './features/orders/routes/orderRoutes.js';
 import productRoutes from './features/products/routes/productRoutes.js';
 import inventoryRoutes from './features/inventory/routes/inventoryRoutes.js';
@@ -18,9 +19,13 @@ import comboRoutes from './features/combos/routes/comboRoutes.js';
 
 const app = express();
 
-// Explicit Permissive CORS Configuration for Vercel & Production Frontends
+// Safe CORS configuration: reflect Origin (or explicit allowlist) instead of wildcard '*' with credentials
+const allowedOrigins = process.env.CORS_ORIGINS
+  ? process.env.CORS_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean)
+  : null;
+
 app.use(cors({
-  origin: '*',
+  origin: allowedOrigins && allowedOrigins.length > 0 ? allowedOrigins : true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin'],
   credentials: true
@@ -29,7 +34,7 @@ app.use(cors({
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-// 1. Health Check Endpoint (Responds INSTANTLY for Cloud Run Health Probes)
+// 1. Health Check Endpoints (Responds INSTANTLY for Cloud Run Health Probes without waiting on DB)
 app.get('/health', (_req, res) => {
   res.status(200).json({ status: 'ok', service: 'Teepresso Modular Backend API', timestamp: new Date().toISOString() });
 });
@@ -38,9 +43,16 @@ app.get('/', (_req, res) => {
   res.status(200).json({ status: 'ok', service: 'Teepresso Modular Backend API Root', timestamp: new Date().toISOString() });
 });
 
-// 2. Register Feature Routes
+// 2. Ensure DB schema initialization completes before serving API routes
+app.use(config.apiPrefix, async (_req, _res, next) => {
+  await ensureDbInitialized();
+  next();
+});
+
+// 3. Register Feature Routes
 app.use(`${config.apiPrefix}/auth`, authRoutes);
-app.get(`${config.apiPrefix}/customers`, getCustomersController);
+app.get(`${config.apiPrefix}/customers`, requireAuth, requireRole('admin', 'manager'), getCustomersController);
+app.post(`${config.apiPrefix}/customers`, requireAuth, requireRole('admin', 'manager'), createCustomerController);
 app.use(`${config.apiPrefix}/orders`, orderRoutes);
 app.use(`${config.apiPrefix}/products`, productRoutes);
 app.use(`${config.apiPrefix}/inventory`, inventoryRoutes);
@@ -53,28 +65,34 @@ app.use(`${config.apiPrefix}/patterns`, patternRoutes);
 app.use(`${config.apiPrefix}/settings`, settingsRoutes);
 app.use(`${config.apiPrefix}/combos`, comboRoutes);
 
-// 3. Start Server IMMEDIATELY on process.env.PORT
+// 4. Start Server IMMEDIATELY on process.env.PORT
 const startServer = (portToTry: number) => {
   const srv = app.listen(portToTry, () => {
     console.log(`🚀 Teepresso Backend API listening on port ${portToTry}`);
-    
-    // Asynchronously initialize database in background so port binding is instant!
-    setTimeout(() => {
-      initNeonDatabase().catch(err => console.error('Background DB initialization error:', err));
-    }, 100);
+    initNeonDatabase().catch((err) => console.error('Background DB initialization error:', err));
   });
 
   srv.on('error', (err: any) => {
     if (err.code === 'EADDRINUSE') {
-      const nextPort = Number(portToTry) + 1;
-      console.warn(`⚠️ Port ${portToTry} is currently busy or reserved. Automatically trying port ${nextPort}...`);
-      startServer(nextPort);
+      if (config.env !== 'production' && process.env.ALLOW_PORT_HOP === 'true') {
+        const nextPort = Number(portToTry) + 1;
+        console.warn(`⚠️ Port ${portToTry} is currently busy or reserved. Automatically trying port ${nextPort}...`);
+        startServer(nextPort);
+      } else {
+        console.error(`❌ Port ${portToTry} is already in use. Exiting.`);
+        process.exit(1);
+      }
     } else {
       console.error('Server error:', err);
+      process.exit(1);
     }
   });
 
   return srv;
 };
 
-const server = startServer(Number(config.port));
+if (process.env.DISABLE_AUTO_LISTEN !== 'true') {
+  startServer(Number(config.port));
+}
+
+export default app;

@@ -1,7 +1,12 @@
 import { SettingsPage } from '@/features/settings/SettingsPage';
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
 import '@/common/styles/globals.css';
+import {
+  ADMIN_UNAUTHORIZED_EVENT,
+  getStoredAdminUser,
+  StoredAdminUser,
+} from '@/common/config/api';
 import { Sidebar } from '@/common/components/layout/Sidebar';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { DashboardPage } from '@/features/dashboard/DashboardPage';
@@ -59,21 +64,49 @@ function AnimatedRoutes() {
 }
 
 export function App() {
-  const storedUser = localStorage.getItem('teepresso_user');
-  const [user, setUser] = useState<{ role: string; name: string } | null>(
-    storedUser ? JSON.parse(storedUser) : null
-  );
+  const [user, setUser] = useState<StoredAdminUser | null>(() => {
+    const stored = getStoredAdminUser();
+    if (!stored || !stored.token) {
+      if (stored && !stored.token) {
+        localStorage.removeItem('teepresso_user');
+      }
+      return null;
+    }
+    return stored;
+  });
 
-  const handleLogin = (role: 'admin' | 'manager' | 'editor', name: string, email: string) => {
-    const sessionUser = { role, name, email };
+  const handleLogin = (
+    role: 'admin' | 'manager' | 'editor',
+    name: string,
+    email: string,
+    token: string,
+    extraUser?: Partial<StoredAdminUser>
+  ) => {
+    const sessionUser: StoredAdminUser = {
+      id: extraUser?.id,
+      role,
+      name,
+      email,
+      phone: extraUser?.phone,
+      orgName: extraUser?.orgName,
+      orgType: extraUser?.orgType,
+      createdAt: extraUser?.createdAt,
+      token,
+    };
     localStorage.setItem('teepresso_user', JSON.stringify(sessionUser));
     setUser(sessionUser);
   };
 
-  const handleLogout = () => {
+  const handleLogout = useCallback(() => {
     localStorage.removeItem('teepresso_user');
     setUser(null);
-  };
+  }, []);
+
+  useEffect(() => {
+    const onUnauthorized = () => handleLogout();
+    window.addEventListener(ADMIN_UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(ADMIN_UNAUTHORIZED_EVENT, onUnauthorized);
+  }, [handleLogout]);
 
   if (!user) {
     return <LoginPage onLogin={handleLogin} />;

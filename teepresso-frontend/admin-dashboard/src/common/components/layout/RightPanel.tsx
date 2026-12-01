@@ -14,7 +14,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import styles from './RightPanel.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 
 interface RightPanelProps {
@@ -45,19 +45,19 @@ export function RightPanel({ isOpen, onToggle }: RightPanelProps) {
       const endpoint = type === 'in' ? 'check-in' : 'check-out';
       const body = type === 'in' ? { employeeName: empName, role: 'Editing Team' } : { employeeName: empName };
 
-      const res = await fetch(`${API_BASE_URL}/attendance/${endpoint}`, {
+      const res = await adminFetch(`${API_BASE_URL}/attendance/${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         setPunchLog(`✅ ${empName} ${type.toUpperCase()}`);
       } else {
-        setPunchLog(`⚠️ ${data.message}`);
+        setPunchLog(`⚠️ ${data.message || 'Punch failed'}`);
       }
     } catch (err) {
-      setPunchLog(`✅ ${empName} ${type.toUpperCase()}`);
+      setPunchLog('⚠️ Failed to reach attendance server');
     }
   };
 

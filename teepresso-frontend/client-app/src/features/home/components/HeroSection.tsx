@@ -7,17 +7,28 @@ import styles from './HeroSection.module.css';
 export function HeroSection() {
   const { ref, isVisible } = useScrollReveal({ threshold: 0.1 });
 
+  const handleExploreCombos = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    e.preventDefault();
+    const target = document.getElementById('combos');
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (window.location.hash !== '#combos') {
+        window.history.replaceState(null, '', '#combos');
+      }
+    }
+  };
+
   return (
     <section className={styles.heroSection} ref={ref}>
       <div className={`container ${styles.heroContainer}`}>
         <div className={`${styles.heroContent} ${isVisible ? 'fade-in' : ''}`}>
-          
+
           <div className={styles.eyebrowWrapper}>
             <span className={styles.eyebrowLine}>WEAR YOUR TEAM.</span>
             <span className={styles.eyebrowLine}>LIVE YOUR IDENTITY.</span>
             <div className={styles.eyebrowDivider} />
           </div>
-          
+
           <h1 className={styles.title}>
             <span className={styles.titleLine1}>Custom T-Shirts</span>
             <span className={styles.titleLine2}>Made for</span>
@@ -48,17 +59,17 @@ export function HeroSection() {
               </span>
             </span>
           </h1>
-          
+
           <div className={styles.actions}>
             <Link href="/products" className={styles.btnPrimary}>
               Explore Gallery
             </Link>
-            <Link href="#combos" className={styles.btnOutline}>
+            <a href="#combos" onClick={handleExploreCombos} className={styles.btnOutline}>
               <span>Explore Combos</span>
               <ArrowRight size={16} className={styles.btnArrow} />
-            </Link>
+            </a>
           </div>
-          
+
         </div>
       </div>
     </section>

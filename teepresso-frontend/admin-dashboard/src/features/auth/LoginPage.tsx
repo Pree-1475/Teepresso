@@ -1,10 +1,16 @@
 import React, { useState } from 'react';
 import { LayoutDashboard } from 'lucide-react';
 import styles from './LoginPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, StoredAdminUser } from '@/common/config/api';
 
 interface LoginPageProps {
-  onLogin: (role: 'admin' | 'manager' | 'editor', name: string, email: string) => void;
+  onLogin: (
+    role: 'admin' | 'manager' | 'editor',
+    name: string,
+    email: string,
+    token: string,
+    user?: Partial<StoredAdminUser>
+  ) => void;
 }
 
 export function LoginPage({ onLogin }: LoginPageProps) {
@@ -26,14 +32,16 @@ export function LoginPage({ onLogin }: LoginPageProps) {
       });
       const data = await res.json();
       
-      if (data.success && data.user) {
-        // Authenticated! Pass selected role, name, and email to shell
+      if (res.ok && data.success && data.user) {
+        // Authenticated! Pass selected role, name, email, and JWT token to shell
         // Any user logged into admin gets verified here. Only specific roles are allowed.
         const allowedRoles = ['admin', 'manager', 'editor'];
-        if (allowedRoles.includes(data.user.role)) {
-          onLogin(data.user.role, data.user.name, data.user.email);
-        } else {
+        if (!allowedRoles.includes(data.user.role)) {
           setErrorMsg("You do not have administrative privileges.");
+        } else if (!data.token) {
+          setErrorMsg("Authentication token missing from server response.");
+        } else {
+          onLogin(data.user.role, data.user.name, data.user.email, data.token, data.user);
         }
       } else {
         setErrorMsg(data.message || 'Invalid credentials');

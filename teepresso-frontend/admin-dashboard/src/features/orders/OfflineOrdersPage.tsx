@@ -1,13 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import { QrCode, FileText, Printer, Plus, RefreshCw, CheckCircle2, Trash2, X, ShoppingBag, CreditCard, Check, Banknote, Package, Search, AlertTriangle, Grid, ChevronRight } from 'lucide-react';
 import styles from './OfflineOrdersPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
+
+interface PriceTier {
+  minQty: number;
+  price: number;
+}
 
 interface ProductItem {
   id: string;
   name: string;
-  price: number;
+  startingPrice: number;
+  tiers?: PriceTier[];
   category: string;
   shortDesc?: string;
   popularFor?: string;
@@ -18,6 +24,20 @@ interface ProductItem {
   requiresSizes?: boolean;
   sizes?: string[];
   image?: string;
+}
+
+function getTierPrice(prod: ProductItem | undefined, qty: number): number {
+  if (!prod) return 0;
+  const safeQty = Math.max(1, Number(qty) || 1);
+  const tiers = Array.isArray(prod.tiers) ? prod.tiers : [];
+  const matching = tiers
+    .filter(t => Number(t.minQty) <= safeQty && Number.isFinite(Number(t.price)))
+    .sort((a, b) => Number(b.minQty) - Number(a.minQty));
+  if (matching.length > 0) {
+    return Number(matching[0].price);
+  }
+  const base = Number(prod.startingPrice);
+  return Number.isFinite(base) && base >= 0 ? base : 0;
 }
 
 interface PatternSnippet {
@@ -46,6 +66,7 @@ export interface POSCartItem {
   id: string;
   productId: string;
   productName: string;
+  category?: string;
   color: string;
   pattern: string;
   size: string;
@@ -86,6 +107,7 @@ export function OfflineOrdersPage() {
   const [selectedSize, setSelectedSize] = useState<string>('');
   const [selectedQty, setSelectedQty] = useState<number>(1);
   const [selectedPrice, setSelectedPrice] = useState<number>(0);
+  const [priceManuallyEdited, setPriceManuallyEdited] = useState<boolean>(false);
 
   // QR Modal Payment State
   const [posQrModalOpen, setPosQrModalOpen] = useState(false);
@@ -108,9 +130,9 @@ export function OfflineOrdersPage() {
   const fetchBackendCatalogAndSettings = async () => {
     try {
       const [prodRes, patRes, setRes] = await Promise.all([
-        fetch(`${API_BASE_URL}/products`).then(r => r.json()).catch(() => ({})),
-        fetch(`${API_BASE_URL}/patterns`).then(r => r.json()).catch(() => ({})),
-        fetch(`${API_BASE_URL}/settings`).then(r => r.json()).catch(() => ({}))
+        adminFetch(`${API_BASE_URL}/products`).then(r => r.json()).catch(() => ({})),
+        adminFetch(`${API_BASE_URL}/patterns`).then(r => r.json()).catch(() => ({})),
+        adminFetch(`${API_BASE_URL}/settings`).then(r => r.json()).catch(() => ({}))
       ]);
 
       if (prodRes.success && Array.isArray(prodRes.products) && prodRes.products.length > 0) {
@@ -133,8 +155,9 @@ export function OfflineOrdersPage() {
 
   const initProductSelection = (product: ProductItem) => {
     setSelectedProdId(product.id);
-    setSelectedPrice(product.price || 499);
     setSelectedQty(1);
+    setPriceManuallyEdited(false);
+    setSelectedPrice(getTierPrice(product, 1));
 
     // Color variant check
     if (product.requiresColors !== false && Array.isArray(product.colors) && product.colors.length > 0) {
@@ -168,9 +191,9 @@ export function OfflineOrdersPage() {
   const fetchOfflineOrders = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/orders`);
+      const res = await adminFetch(`${API_BASE_URL}/orders`);
       const data = await res.json();
-      if (data.success && Array.isArray(data.orders)) {
+      if (res.ok && data.success && Array.isArray(data.orders)) {
         const offline = data.orders.filter((o: any) => o.orgType === 'Offline');
         setOfflineOrders(offline);
       }
@@ -187,7 +210,7 @@ export function OfflineOrdersPage() {
     let activePayee = merchantPayeeName;
 
     try {
-      const res = await fetch(`${API_BASE_URL}/settings`);
+      const res = await adminFetch(`${API_BASE_URL}/settings`);
       const data = await res.json();
       if (data.success && data.settings) {
         if (data.settings.upiVpa) {
@@ -203,12 +226,13 @@ export function OfflineOrdersPage() {
       console.error('Failed to sync UPI settings:', err);
     }
 
-    const upiUrl = `upi://pay?pa=${activeVpa.trim()}&pn=${encodeURIComponent(activePayee.trim() || 'Teepresso')}&am=${order.totalAmount}&tn=Order_${order.orderId}&cu=INR`;
+    const orderTotal = Number(order.totalAmount || 0);
+    const upiUrl = `upi://pay?pa=${activeVpa.trim()}&pn=${encodeURIComponent(activePayee.trim() || 'Teepresso')}&am=${orderTotal}&tn=Order_${order.orderId}&cu=INR`;
     const qrImg = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(upiUrl)}`;
 
     setCurrentBillQr({
       billId: order.orderId,
-      totalAmount: order.totalAmount,
+      totalAmount: orderTotal,
       upiUrl,
       qrImg,
       vpa: activeVpa,
@@ -223,16 +247,27 @@ export function OfflineOrdersPage() {
     const prod = productsList.find(p => p.id === selectedProdId);
     if (!prod) return;
 
+    const qty = Number(selectedQty) > 0 ? Number(selectedQty) : 1;
+    const rawSelectedPrice = Number(selectedPrice);
+    const fallbackPrice = getTierPrice(prod, qty);
+    const unitPrice = Number.isFinite(rawSelectedPrice) && rawSelectedPrice > 0 ? rawSelectedPrice : fallbackPrice;
+
+    if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
+      alert('Please enter a valid unit price greater than ₹0.');
+      return;
+    }
+
     const newItem: POSCartItem = {
       id: `item_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
       productId: prod.id,
       productName: prod.name,
+      category: prod.category,
       color: selectedColor || '',
       pattern: selectedPattern || '',
       size: selectedSize || '',
-      qty: Number(selectedQty) > 0 ? Number(selectedQty) : 1,
-      unitPrice: Number(selectedPrice) > 0 ? Number(selectedPrice) : prod.price,
-      lineTotal: (Number(selectedQty) > 0 ? Number(selectedQty) : 1) * (Number(selectedPrice) > 0 ? Number(selectedPrice) : prod.price)
+      qty,
+      unitPrice,
+      lineTotal: qty * unitPrice
     };
 
     setCartItems(prev => [...prev, newItem]);
@@ -283,7 +318,7 @@ export function OfflineOrdersPage() {
     let activePayee = merchantPayeeName;
 
     try {
-      const res = await fetch(`${API_BASE_URL}/settings`);
+      const res = await adminFetch(`${API_BASE_URL}/settings`);
       const data = await res.json();
       if (data.success && data.settings) {
         if (data.settings.upiVpa) {
@@ -320,11 +355,11 @@ export function OfflineOrdersPage() {
     // Case A: Confirming payment for an existing pending order from QR Popup Modal
     if (currentBillQr?.pendingOrderId && isPaid) {
       try {
-        const res = await fetch(`${API_BASE_URL}/orders/${currentBillQr.pendingOrderId}/confirm-payment`, {
+        const res = await adminFetch(`${API_BASE_URL}/orders/${currentBillQr.pendingOrderId}/confirm-payment`, {
           method: 'POST'
         });
         const data = await res.json();
-        if (data.success) {
+        if (res.ok && data.success) {
           setPosQrModalOpen(false);
           setCurrentBillQr(null);
           setSelectedOrder(prev => prev ? { ...prev, paymentStatus: 'Paid' } : null);
@@ -346,10 +381,10 @@ export function OfflineOrdersPage() {
       return `${i.productName}${specs ? ' (' + specs + ')' : ''} x${i.qty}`;
     }).join(', ');
 
-    const primaryCategory = cartItems[0]?.productName.includes('Kurta') ? 'Kurtas' : cartItems[0]?.productName.includes('Polo') ? 'Polos' : 'T-Shirts';
+    const primaryCategory = cartItems[0]?.category || selectedProd?.category || 'General';
 
     try {
-      const res = await fetch(`${API_BASE_URL}/orders/offline`, {
+      const res = await adminFetch(`${API_BASE_URL}/orders/offline`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -366,7 +401,7 @@ export function OfflineOrdersPage() {
       });
 
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         setPosQrModalOpen(false);
         setShowAddForm(false);
         setCartItems([]);
@@ -486,7 +521,7 @@ export function OfflineOrdersPage() {
                         </td>
                         <td style={{ maxWidth: '200px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{ord.productName}</td>
                         <td>{ord.totalPieces} Pcs</td>
-                        <td style={{ fontWeight: 600, fontFamily: 'var(--font-mono)' }}>₹{ord.totalAmount.toLocaleString('en-IN')}</td>
+                        <td style={{ fontWeight: 600, fontFamily: 'var(--font-mono)' }}>₹{Number(ord.totalAmount || 0).toLocaleString('en-IN')}</td>
                         <td>
                           <span 
                             style={{ 
@@ -538,7 +573,7 @@ export function OfflineOrdersPage() {
         {/* Right Side: Receipt Card */}
         <div style={{ width: '100%', minWidth: 0 }}>
           {selectedOrder ? (
-            <div style={{ background: 'var(--color-surface-white)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', padding: '24px', boxShadow: 'var(--shadow-md)' }}>
+            <div className={styles.receiptPrintArea} style={{ background: 'var(--color-surface-white)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', padding: '24px', boxShadow: 'var(--shadow-md)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', borderBottom: '1px solid var(--color-border)', paddingBottom: '16px' }}>
                 <div>
                   <h3 style={{ margin: 0, fontSize: '16px', color: 'var(--color-text-title)', fontFamily: 'var(--font-mono)' }}>{selectedOrder.orderId}</h3>
@@ -546,6 +581,7 @@ export function OfflineOrdersPage() {
                 </div>
                 <button
                   onClick={() => window.print()}
+                  className={styles.noPrint}
                   style={{
                     background: 'var(--color-surface-hover)',
                     border: '1px solid var(--color-border)',
@@ -589,9 +625,9 @@ export function OfflineOrdersPage() {
 
               {/* Pending Order QR Callout Banner */}
               {selectedOrder.paymentStatus === 'Pending' && (
-                <div style={{ backgroundColor: 'rgba(230, 126, 34, 0.12)', border: '1px solid rgba(230, 126, 34, 0.3)', borderRadius: '6px', padding: '14px', marginBottom: '20px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div className={styles.noPrint} style={{ backgroundColor: 'rgba(230, 126, 34, 0.12)', border: '1px solid rgba(230, 126, 34, 0.3)', borderRadius: '6px', padding: '14px', marginBottom: '20px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   <div style={{ fontSize: '12px', fontWeight: 700, color: '#e67e22', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <AlertTriangle size={15} /> Payment Pending (₹{selectedOrder.totalAmount.toLocaleString('en-IN')})
+                    <AlertTriangle size={15} /> Payment Pending (₹{Number(selectedOrder.totalAmount || 0).toLocaleString('en-IN')})
                   </div>
                   <button
                     type="button"
@@ -608,7 +644,7 @@ export function OfflineOrdersPage() {
               <div style={{ backgroundColor: 'var(--color-surface-hover)', padding: '16px', borderRadius: '6px', border: '1px solid var(--color-border)' }}>
                 <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '8px', textTransform: 'uppercase' }}>Tax Breakdown (18% GST Included)</div>
                 {(() => {
-                  const bill = getBillBreakdown(selectedOrder.totalAmount);
+                  const bill = getBillBreakdown(Number(selectedOrder.totalAmount || 0));
                   return (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -765,8 +801,8 @@ export function OfflineOrdersPage() {
                         </div>
                       </div>
                       <div style={{ textAlign: 'right' }}>
-                        <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--color-primary-light)', fontFamily: 'var(--font-mono)' }}>₹{selectedProd.price}</span>
-                        <span style={{ fontSize: '10px', color: 'var(--color-text-muted)', display: 'block' }}>Base Rate</span>
+                        <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--color-primary-light)', fontFamily: 'var(--font-mono)' }}>₹{getTierPrice(selectedProd, selectedQty)}</span>
+                        <span style={{ fontSize: '10px', color: 'var(--color-text-muted)', display: 'block' }}>Tier Rate</span>
                       </div>
                     </div>
                   ) : (
@@ -783,7 +819,7 @@ export function OfflineOrdersPage() {
                       <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--color-text-title)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <Package size={14} color="var(--color-primary)" /> Configure Options for {selectedProd.name}
                       </span>
-                      <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--color-primary-light)', fontFamily: 'var(--font-mono)' }}>Base: ₹{selectedProd.price}</span>
+                      <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--color-primary-light)', fontFamily: 'var(--font-mono)' }}>Base: ₹{getTierPrice(selectedProd, 1)}</span>
                     </div>
 
                     <form onSubmit={handleAddToCart} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -897,7 +933,13 @@ export function OfflineOrdersPage() {
                             type="number"
                             min="1"
                             value={selectedQty}
-                            onChange={e => setSelectedQty(Math.max(1, parseInt(e.target.value) || 1))}
+                            onChange={e => {
+                              const nextQty = Math.max(1, parseInt(e.target.value, 10) || 1);
+                              setSelectedQty(nextQty);
+                              if (!priceManuallyEdited && selectedProd) {
+                                setSelectedPrice(getTierPrice(selectedProd, nextQty));
+                              }
+                            }}
                             className={styles.formInput}
                             style={{ textAlign: 'center', fontWeight: 700, padding: '6px 8px' }}
                           />
@@ -909,7 +951,11 @@ export function OfflineOrdersPage() {
                             type="number"
                             min="1"
                             value={selectedPrice}
-                            onChange={e => setSelectedPrice(parseInt(e.target.value) || 0)}
+                            onChange={e => {
+                              setPriceManuallyEdited(true);
+                              const val = parseFloat(e.target.value);
+                              setSelectedPrice(Number.isFinite(val) && val >= 0 ? val : 0);
+                            }}
                             className={styles.formInput}
                             style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, padding: '6px 8px' }}
                           />
@@ -1164,7 +1210,7 @@ export function OfflineOrdersPage() {
                           )}
                           <div style={{ overflow: 'hidden' }}>
                             <h4 style={{ margin: 0, fontSize: '13px', fontWeight: 700, color: 'var(--color-text-title)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{prod.name}</h4>
-                            <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--color-primary-light)', fontFamily: 'var(--font-mono)' }}>₹{prod.price}</span>
+                            <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--color-primary-light)', fontFamily: 'var(--font-mono)' }}>₹{getTierPrice(prod, 1)}</span>
                           </div>
                         </div>
 
@@ -1247,7 +1293,7 @@ export function OfflineOrdersPage() {
 
               {/* Amount Display */}
               <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--color-primary-light)', fontFamily: 'var(--font-mono)', marginBottom: '4px' }}>
-                ₹{currentBillQr.totalAmount.toLocaleString('en-IN')}
+                ₹{Number(currentBillQr.totalAmount || 0).toLocaleString('en-IN')}
               </div>
               <span style={{ fontSize: '11px', color: 'var(--color-text-muted)', marginBottom: '20px' }}>
                 Scan using BHIM, GPay, PhonePe, or Paytm to pay exact custom bill amount.

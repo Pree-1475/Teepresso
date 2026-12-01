@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/features/auth/context/AuthContext';
 import { Button } from '@/common/components/ui/Button/Button';
 import { Input } from '@/common/components/ui/Input/Input';
@@ -7,8 +7,16 @@ import { Mail, Lock, User, Phone, LogIn, UserPlus } from 'lucide-react';
 import styles from './login.module.css';
 import { API_BASE_URL } from '@/common/config/api';
 
+function getSafeRedirectPath(rawRedirect: string | null): string {
+  if (rawRedirect && rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')) {
+    return rawRedirect;
+  }
+  return '/my-orders';
+}
+
 export function LoginPage() {
   const [isRegister, setIsRegister] = useState(false);
+  const [emailOrPhone, setEmailOrPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
@@ -18,6 +26,8 @@ export function LoginPage() {
 
   const { setUserSession } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const redirectPath = getSafeRedirectPath(searchParams.get('redirect'));
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -28,19 +38,23 @@ export function LoginPage() {
       const res = await fetch(`${API_BASE_URL}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ emailOrPhone: email.trim(), password })
+        body: JSON.stringify({ emailOrPhone: emailOrPhone.trim(), password })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
-      if (data.success && data.user) {
+      if (res.ok && data.success && data.user && data.token) {
         setUserSession({
           id: data.user.id,
           name: data.user.name || 'Customer',
-          email: data.user.email || email,
+          email: data.user.email || '',
           phone: data.user.phone || '',
-          role: data.user.role || 'customer'
+          role: data.user.role || 'customer',
+          orgName: data.user.orgName,
+          orgType: data.user.orgType,
+          createdAt: data.user.createdAt,
+          token: data.token,
         });
-        navigate('/my-orders');
+        navigate(redirectPath);
       } else {
         setErrorMsg(data.message || 'Invalid email or password credentials');
       }
@@ -68,17 +82,21 @@ export function LoginPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: name.trim(), email: email.trim(), phone: phone.trim(), password })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
-      if (data.success && data.user) {
+      if (res.ok && data.success && data.user && data.token) {
         setUserSession({
           id: data.user.id,
           name: data.user.name,
-          email: data.user.email,
-          phone: data.user.phone,
-          role: 'customer'
+          email: data.user.email || '',
+          phone: data.user.phone || '',
+          role: data.user.role || 'customer',
+          orgName: data.user.orgName,
+          orgType: data.user.orgType,
+          createdAt: data.user.createdAt,
+          token: data.token,
         });
-        navigate('/my-orders');
+        navigate(redirectPath);
       } else {
         setErrorMsg(data.message || 'Registration failed.');
       }
@@ -154,11 +172,11 @@ export function LoginPage() {
             /* Sign In Form */
             <form onSubmit={handleLogin} className={styles.form}>
               <Input
-                label="Email Address *"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="e.g. rahul@gmail.com"
+                label="Email or Phone Number *"
+                type="text"
+                value={emailOrPhone}
+                onChange={(e) => setEmailOrPhone(e.target.value)}
+                placeholder="e.g. rahul@gmail.com or 9876543210"
                 leftIcon={<Mail size={18} color="var(--color-primary-600)" />}
                 required
                 autoFocus

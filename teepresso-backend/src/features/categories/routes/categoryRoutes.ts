@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { requireAuth, requireRole } from '../../../config/auth.js';
 import {
   getCategoriesController,
   createCategoryController,
@@ -10,9 +11,9 @@ import {
 const router = Router();
 
 router.get('/', getCategoriesController);
-router.post('/', createCategoryController);
-router.post('/reorder', reorderCategoriesController);
-router.put('/:id', updateCategoryController);
-router.delete('/:id', deleteCategoryController);
+router.post('/', requireAuth, requireRole('admin', 'manager', 'editor'), createCategoryController);
+router.post('/reorder', requireAuth, requireRole('admin', 'manager', 'editor'), reorderCategoriesController);
+router.put('/:id', requireAuth, requireRole('admin', 'manager', 'editor'), updateCategoryController);
+router.delete('/:id', requireAuth, requireRole('admin', 'manager', 'editor'), deleteCategoryController);
 
 export default router;

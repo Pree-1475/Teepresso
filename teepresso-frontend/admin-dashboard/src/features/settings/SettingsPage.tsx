@@ -1,13 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { Sparkles, Sun, CreditCard, Save, CheckCircle2, PhoneCall } from 'lucide-react';
 import styles from '../products/ProductsAdminPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 export function SettingsPage() {
   const [storefrontMode, setStorefrontMode] = useState<'STANDARD' | 'FESTIVE'>('FESTIVE');
   const [upiVpa, setUpiVpa] = useState('9390771123@axl');
   const [payeeName, setPayeeName] = useState('Teepresso Enterprise');
-  const [festiveRecommendationProductId, setFestiveRecommendationProductId] = useState('royal-festive-pagdi');
+  const [festiveRecommendationProductId, setFestiveRecommendationProductId] = useState('');
   const [productsList, setProductsList] = useState<{ id: string; name: string }[]>([]);
   const [featuredProductIds, setFeaturedProductIds] = useState<string[]>([]);
   const [contactPhone, setContactPhone] = useState('919390771123');
@@ -20,7 +20,7 @@ export function SettingsPage() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/settings`);
+      const res = await adminFetch(`${API_BASE_URL}/settings`);
       const data = await res.json();
       if (data.success && data.settings) {
         if (data.settings.storefrontMode) setStorefrontMode(data.settings.storefrontMode);
@@ -31,7 +31,7 @@ export function SettingsPage() {
 
         // Fetch products list for dropdown
         try {
-          const pRes = await fetch(`${API_BASE_URL}/products`);
+          const pRes = await adminFetch(`${API_BASE_URL}/products`);
           const pData = await pRes.json();
           if (pData.success && Array.isArray(pData.products)) {
             setProductsList(pData.products.map((p: any) => ({ id: p.id, name: p.name })));
@@ -56,13 +56,13 @@ export function SettingsPage() {
     setSuccessMsg(null);
     setErrorMsg(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/settings`, {
+      const res = await adminFetch(`${API_BASE_URL}/settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key, value })
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         setSuccessMsg(`Setting '${key}' updated successfully! Customer storefront updated.`);
         setTimeout(() => setSuccessMsg(null), 4000);
       } else {

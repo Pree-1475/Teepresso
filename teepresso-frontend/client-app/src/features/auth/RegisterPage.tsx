@@ -1,11 +1,18 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useAuth } from '@/features/auth/context/AuthContext';
 import { Button } from '@/common/components/ui/Button/Button';
 import { Input } from '@/common/components/ui/Input/Input';
 import { User, Phone, Mail, Lock, UserPlus } from 'lucide-react';
 import styles from './register.module.css';
 import { API_BASE_URL } from '@/common/config/api';
+
+function getValidRedirect(rawRedirect: string | null): string | null {
+  if (rawRedirect && rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')) {
+    return rawRedirect;
+  }
+  return null;
+}
 
 export function RegisterPage() {
   const [name, setName] = useState<string>('');
@@ -17,6 +24,10 @@ export function RegisterPage() {
 
   const { setUserSession } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const validRedirect = getValidRedirect(searchParams.get('redirect'));
+  const redirectPath = validRedirect || '/my-orders';
+  const signInLink = validRedirect ? `/login?redirect=${encodeURIComponent(validRedirect)}` : '/login';
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -34,17 +45,21 @@ export function RegisterPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: name.trim(), email: email.trim(), phone: phone.trim(), password })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
-      if (data.success && data.user) {
+      if (res.ok && data.success && data.user && data.token) {
         setUserSession({
           id: data.user.id,
           name: data.user.name,
-          email: data.user.email,
-          phone: data.user.phone,
-          role: 'customer'
+          email: data.user.email || '',
+          phone: data.user.phone || '',
+          role: data.user.role || 'customer',
+          orgName: data.user.orgName,
+          orgType: data.user.orgType,
+          createdAt: data.user.createdAt,
+          token: data.token,
         });
-        navigate('/my-orders');
+        navigate(redirectPath);
       } else {
         setErrorMsg(data.message || 'Registration failed');
       }
@@ -118,7 +133,7 @@ export function RegisterPage() {
 
           <div className={styles.footerLinks}>
             Already have an account?{' '}
-            <Link to="/login" className={styles.loginLink}>
+            <Link to={signInLink} className={styles.loginLink}>
               Sign In
             </Link>
           </div>

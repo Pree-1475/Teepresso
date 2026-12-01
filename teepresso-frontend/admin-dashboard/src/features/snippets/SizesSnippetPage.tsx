@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Edit2, Trash2, Save, X, GripVertical, ChevronUp, ChevronDown, Check } from 'lucide-react';
 import styles from '../products/ProductsAdminPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 
 interface SizeSnippet {
@@ -45,7 +45,7 @@ export function SizesSnippetPage() {
     setLoading(true);
     try {
       // Fetch dynamic categories
-      const settingsRes = await fetch(`${API_BASE_URL}/settings`);
+      const settingsRes = await adminFetch(`${API_BASE_URL}/settings`);
       const settingsData = await settingsRes.json();
       if (settingsData.success && settingsData.settings && Array.isArray(settingsData.settings.sizeCategories)) {
         setSizeCategories(settingsData.settings.sizeCategories);
@@ -55,7 +55,7 @@ export function SizesSnippetPage() {
       }
 
       // Fetch size list
-      const sizesRes = await fetch(`${API_BASE_URL}/sizes`);
+      const sizesRes = await adminFetch(`${API_BASE_URL}/sizes`);
       const sizesData = await sizesRes.json();
       if (sizesData.success && Array.isArray(sizesData.sizes)) {
         setSizes(sizesData.sizes);
@@ -84,7 +84,7 @@ export function SizesSnippetPage() {
         : `${API_BASE_URL}/sizes`;
       const method = isEdit ? 'PUT' : 'POST';
 
-      const res = await fetch(url, {
+      const res = await adminFetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: inputName.trim(), category: inputCategory })
@@ -99,7 +99,7 @@ export function SizesSnippetPage() {
           setInputCategory(sizeCategories[0]);
         }
         // Refresh sizes
-        const sizesRes = await fetch(`${API_BASE_URL}/sizes`);
+        const sizesRes = await adminFetch(`${API_BASE_URL}/sizes`);
         const sizesData = await sizesRes.json();
         if (sizesData.success && Array.isArray(sizesData.sizes)) {
           setSizes(sizesData.sizes);
@@ -137,14 +137,14 @@ export function SizesSnippetPage() {
 
     if (deleteTarget.type === 'size') {
       try {
-        const res = await fetch(`${API_BASE_URL}/sizes/${deleteTarget.payload.id}`, {
+        const res = await adminFetch(`${API_BASE_URL}/sizes/${deleteTarget.payload.id}`, {
           method: 'DELETE'
         });
         const data = await res.json();
         if (data.success) {
           setDeleteTarget(null);
           // Refresh sizes
-          const sizesRes = await fetch(`${API_BASE_URL}/sizes`);
+          const sizesRes = await adminFetch(`${API_BASE_URL}/sizes`);
           const sizesData = await sizesRes.json();
           if (sizesData.success && Array.isArray(sizesData.sizes)) {
             setSizes(sizesData.sizes);
@@ -166,17 +166,19 @@ export function SizesSnippetPage() {
   // CATEGORY ACTIONS
   const handleSaveCategories = async (updatedList: string[]) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/settings`, {
+      const res = await adminFetch(`${API_BASE_URL}/settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sizeCategories: updatedList })
+        body: JSON.stringify({ key: 'sizeCategories', value: updatedList })
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         setSizeCategories(updatedList);
         if (updatedList.length > 0 && !updatedList.includes(inputCategory)) {
           setInputCategory(updatedList[0]);
         }
+      } else {
+        setError(data.message || 'Failed to save categories list');
       }
     } catch (err) {
       console.error(err);
@@ -216,7 +218,7 @@ export function SizesSnippetPage() {
     // Update category for any sizes currently using oldName
     const sizesToUpdate = sizes.filter(s => s.category === oldName);
     for (const sz of sizesToUpdate) {
-      await fetch(`${API_BASE_URL}/sizes/${sz.id}`, {
+      await adminFetch(`${API_BASE_URL}/sizes/${sz.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ category: trimmed })
@@ -224,7 +226,7 @@ export function SizesSnippetPage() {
     }
 
     // Refresh size list
-    const sizesRes = await fetch(`${API_BASE_URL}/sizes`);
+    const sizesRes = await adminFetch(`${API_BASE_URL}/sizes`);
     const sizesData = await sizesRes.json();
     if (sizesData.success && Array.isArray(sizesData.sizes)) {
       setSizes(sizesData.sizes);
@@ -280,7 +282,7 @@ export function SizesSnippetPage() {
   const saveNewOrder = async (orderedList: SizeSnippet[]) => {
     try {
       const orderedIds = orderedList.map(s => s.id);
-      await fetch(`${API_BASE_URL}/sizes/reorder`, {
+      await adminFetch(`${API_BASE_URL}/sizes/reorder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ orderedIds })

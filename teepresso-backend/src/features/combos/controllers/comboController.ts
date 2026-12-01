@@ -1,102 +1,18 @@
+import crypto from 'crypto';
 import { Request, Response } from 'express';
 import { sql } from '../../../config/db.js';
-import { Combo, ComboItemInput, EnrichedProductData } from '../models/comboModel.js';
+import { config } from '../../../config/index.js';
+import { isStaffRole } from '../../../config/auth.js';
+import { ComboItemInput, DEFAULT_COMBOS, EnrichedProductData } from '../models/comboModel.js';
 import { productsDatabase } from '../../products/models/productModel.js';
 
-// In-memory fallback storage when PostgreSQL is unreachable (e.g. offline dev or sandbox)
-let inMemoryCombos: any[] = [
-  {
-    id: 'combo-1',
-    name: '2 Polo T-Shirts',
-    subtitle: 'Classic Duo',
-    description: 'Two refined pique polo shirts tailored with custom logo embroidery or high-density chest print.',
-    isPopular: false,
-    isActive: true,
-    displayOrder: 1,
-    originalPrice: 899,
-    comboPrice: 899,
-    savings: 0,
-    items: [
-      {
-        productId: 'polo-corporate',
-        quantity: 2,
-        availableSizes: ['S', 'M', 'L', 'XL', 'XXL']
-      }
-    ],
-    sizePricing: {},
-    createdAt: new Date().toISOString()
-  },
-  {
-    id: 'combo-2',
-    name: '5 T-Shirts',
-    subtitle: 'Best Value',
-    description: 'Five premium bio-washed round neck tees with custom front and back printing for your squad.',
-    isPopular: true,
-    isActive: true,
-    displayOrder: 2,
-    originalPrice: 1999,
-    comboPrice: 1099,
-    savings: 900,
-    items: [
-      {
-        productId: 'tshirt-roundneck',
-        quantity: 5,
-        availableSizes: ['S', 'M', 'L', 'XL', 'XXL']
-      }
-    ],
-    sizePricing: {},
-    createdAt: new Date().toISOString()
-  },
-  {
-    id: 'combo-3',
-    name: '10 Polo T-Shirts',
-    subtitle: 'Executive Squad',
-    description: 'Ten executive polo shirts crafted for company offsites, department merch, and leadership teams.',
-    isPopular: false,
-    isActive: true,
-    displayOrder: 3,
-    originalPrice: 3499,
-    comboPrice: 2499,
-    savings: 1000,
-    items: [
-      {
-        productId: 'polo-corporate',
-        quantity: 10,
-        availableSizes: ['S', 'M', 'L', 'XL', 'XXL']
-      }
-    ],
-    sizePricing: {},
-    createdAt: new Date().toISOString()
-  }
-];
+const isProduction = () => config.env === 'production' || process.env.NODE_ENV === 'production';
 
-// Seed default 3 combos into PostgreSQL if none exist
-const seedDefaultCombos = async () => {
-  try {
-    const existing = await sql`SELECT count(*) FROM combos`;
-    const count = Number(existing[0]?.count || 0);
-    if (count > 0) return;
-
-    console.log('🌱 Seeding initial 3 dynamic combos into database...');
-
-    for (const c of inMemoryCombos) {
-      await sql`
-        INSERT INTO combos (
-          id, name, subtitle, description, "isPopular", "isActive", 
-          "displayOrder", "originalPrice", "comboPrice", savings, items, "sizePricing"
-        ) VALUES (
-          ${c.id}, ${c.name}, ${c.subtitle}, ${c.description}, ${c.isPopular}, ${c.isActive},
-          ${c.displayOrder}, ${c.originalPrice}, ${c.comboPrice}, ${c.savings}, 
-          ${JSON.stringify(c.items)}::jsonb, ${JSON.stringify(c.sizePricing)}::jsonb
-        ) ON CONFLICT (id) DO NOTHING
-      `;
-    }
-
-    console.log('✅ Default combos seeded successfully!');
-  } catch (err) {
-    // Expected in offline sandbox, handled gracefully
-  }
-};
+// Non-production dev fallback storage when PostgreSQL is unreachable or unconfigured
+let inMemoryCombos: any[] = DEFAULT_COMBOS.map((c) => ({
+  ...c,
+  createdAt: new Date().toISOString(),
+}));
 
 // Helper: Enrich combo items with current product catalog data
 const enrichCombosWithProducts = async (combos: any[]) => {
@@ -106,7 +22,7 @@ const enrichCombosWithProducts = async (combos: any[]) => {
 
   try {
     const products = await sql`
-      SELECT id, name, category, image, "startingPrice", colors, sizes 
+      SELECT id, name, category, image, "startingPrice", colors, sizes
       FROM products
     `;
     products.forEach((p: any) => {
@@ -117,11 +33,13 @@ const enrichCombosWithProducts = async (combos: any[]) => {
         image: p.image || '/images/products/tshirt.png',
         startingPrice: Number(p.startingPrice || 0),
         colors: p.colors || [],
-        sizes: p.sizes || []
+        sizes: p.sizes || [],
       });
     });
-  } catch {
-    // Fallback to static productsDatabase if DB is unreachable
+  } catch (err) {
+    if (isProduction()) {
+      throw err;
+    }
     productsDatabase.forEach((p: any) => {
       productMap.set(p.id, {
         id: p.id,
@@ -130,7 +48,7 @@ const enrichCombosWithProducts = async (combos: any[]) => {
         image: p.image || '/images/products/tshirt.png',
         startingPrice: Number(p.startingPrice || 0),
         colors: p.colors || [],
-        sizes: p.sizes || []
+        sizes: p.sizes || [],
       });
     });
   }
@@ -138,7 +56,9 @@ const enrichCombosWithProducts = async (combos: any[]) => {
   return combos.map((combo: any) => {
     const rawItems: ComboItemInput[] = Array.isArray(combo.items)
       ? combo.items
-      : (typeof combo.items === 'string' ? JSON.parse(combo.items) : []);
+      : typeof combo.items === 'string'
+      ? JSON.parse(combo.items)
+      : [];
 
     const enrichedItems = rawItems.map((item) => ({
       ...item,
@@ -147,8 +67,8 @@ const enrichCombosWithProducts = async (combos: any[]) => {
         name: item.productId,
         category: 'Custom Merch',
         image: '/images/products/tshirt.png',
-        startingPrice: 0
-      }
+        startingPrice: 0,
+      },
     }));
 
     const originalPrice = Number(combo.originalPrice || 0);
@@ -169,17 +89,16 @@ const enrichCombosWithProducts = async (combos: any[]) => {
       sizePricing: combo.sizePricing || {},
       items: enrichedItems,
       createdAt: combo.createdAt,
-      updatedAt: combo.updatedAt
+      updatedAt: combo.updatedAt,
     };
   });
 };
 
-// 1. GET /api/v1/combos (List active combos or all combos if ?all=true)
+// 1. GET /api/v1/combos (List active combos, or all combos when ?all=true with staff token)
 export const getCombosController = async (req: Request, res: Response): Promise<void> => {
   try {
-    await seedDefaultCombos();
-
-    const includeAll = req.query.all === 'true' || req.query.includeInactive === 'true';
+    const wantsAll = req.query.all === 'true' || req.query.includeInactive === 'true';
+    const includeAll = wantsAll && Boolean(req.user && isStaffRole(req.user.role));
 
     try {
       const rawCombos = includeAll
@@ -189,8 +108,10 @@ export const getCombosController = async (req: Request, res: Response): Promise<
       const enriched = await enrichCombosWithProducts(rawCombos);
       res.json({ success: true, combos: enriched });
       return;
-    } catch {
-      // In-memory fallback
+    } catch (dbErr) {
+      if (isProduction()) {
+        throw dbErr;
+      }
       const filtered = includeAll ? inMemoryCombos : inMemoryCombos.filter((c) => c.isActive);
       const enriched = await enrichCombosWithProducts(filtered);
       res.json({ success: true, combos: enriched });
@@ -211,7 +132,10 @@ export const getComboByIdController = async (req: Request, res: Response): Promi
     try {
       const rawCombos = await sql`SELECT * FROM combos WHERE id = ${String(id)}`;
       if (rawCombos.length > 0) targetCombo = rawCombos[0];
-    } catch {
+    } catch (dbErr) {
+      if (isProduction()) {
+        throw dbErr;
+      }
       targetCombo = inMemoryCombos.find((c) => c.id === String(id));
     }
 
@@ -241,7 +165,7 @@ export const createComboController = async (req: Request, res: Response): Promis
       originalPrice,
       comboPrice,
       items = [],
-      sizePricing = {}
+      sizePricing = {},
     } = req.body;
 
     if (!name || String(name).trim() === '') {
@@ -254,17 +178,19 @@ export const createComboController = async (req: Request, res: Response): Promis
       return;
     }
 
-    const id = req.body.id || `combo-${Date.now()}`;
+    const id = req.body.id || `combo-${crypto.randomUUID()}`;
     const cleanComboPrice = Math.max(0, Number(comboPrice || 0));
 
-    // Calculate original price fallback if not manually provided
     let cleanOriginalPrice = Number(originalPrice || 0);
     if (cleanOriginalPrice <= 0) {
       const priceMap = new Map<string, number>();
       try {
         const products = await sql`SELECT id, "startingPrice" FROM products`;
         products.forEach((p: any) => priceMap.set(p.id, Number(p.startingPrice || 0)));
-      } catch {
+      } catch (dbErr) {
+        if (isProduction()) {
+          throw dbErr;
+        }
         productsDatabase.forEach((p: any) => priceMap.set(p.id, Number(p.startingPrice || 0)));
       }
 
@@ -274,7 +200,6 @@ export const createComboController = async (req: Request, res: Response): Promis
       }, 0);
     }
 
-    // Do not allow fake discounts: savings only genuine
     const cleanSavings = Math.max(0, cleanOriginalPrice - cleanComboPrice);
 
     const comboRecord = {
@@ -291,7 +216,7 @@ export const createComboController = async (req: Request, res: Response): Promis
       items,
       sizePricing,
       createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
+      updatedAt: new Date().toISOString(),
     };
 
     try {
@@ -300,22 +225,24 @@ export const createComboController = async (req: Request, res: Response): Promis
           id, name, subtitle, description, "isPopular", "isActive",
           "displayOrder", "originalPrice", "comboPrice", savings, items, "sizePricing"
         ) VALUES (
-          ${id}, 
-          ${comboRecord.name}, 
-          ${comboRecord.subtitle}, 
-          ${comboRecord.description}, 
-          ${comboRecord.isPopular}, 
+          ${id},
+          ${comboRecord.name},
+          ${comboRecord.subtitle},
+          ${comboRecord.description},
+          ${comboRecord.isPopular},
           ${comboRecord.isActive},
-          ${comboRecord.displayOrder}, 
-          ${comboRecord.originalPrice}, 
-          ${comboRecord.comboPrice}, 
-          ${comboRecord.savings}, 
-          ${JSON.stringify(items)}::jsonb, 
+          ${comboRecord.displayOrder},
+          ${comboRecord.originalPrice},
+          ${comboRecord.comboPrice},
+          ${comboRecord.savings},
+          ${JSON.stringify(items)}::jsonb,
           ${JSON.stringify(sizePricing)}::jsonb
         )
       `;
-    } catch {
-      // In-memory fallback
+    } catch (dbErr: any) {
+      if (isProduction() || dbErr?.code === '23505') {
+        throw dbErr;
+      }
       inMemoryCombos.push(comboRecord);
     }
 
@@ -324,9 +251,13 @@ export const createComboController = async (req: Request, res: Response): Promis
     res.status(201).json({
       success: true,
       message: 'Combo created successfully',
-      combo: enriched[0]
+      combo: enriched[0],
     });
   } catch (err: any) {
+    if (err?.code === '23505') {
+      res.status(409).json({ success: false, message: 'Combo with this ID already exists' });
+      return;
+    }
     console.error('Error creating combo:', err);
     res.status(500).json({ success: false, message: err.message || 'Server error creating combo' });
   }
@@ -337,11 +268,16 @@ export const updateComboController = async (req: Request, res: Response): Promis
   try {
     const { id } = req.params;
     let current: any = null;
+    let usedFallback = false;
 
     try {
       const existing = await sql`SELECT * FROM combos WHERE id = ${String(id)}`;
       if (existing.length > 0) current = existing[0];
-    } catch {
+    } catch (dbErr) {
+      if (isProduction()) {
+        throw dbErr;
+      }
+      usedFallback = true;
       current = inMemoryCombos.find((c) => c.id === String(id));
     }
 
@@ -360,7 +296,7 @@ export const updateComboController = async (req: Request, res: Response): Promis
       originalPrice,
       comboPrice,
       items,
-      sizePricing
+      sizePricing,
     } = req.body;
 
     const updatedName = name !== undefined ? String(name).trim() : current.name;
@@ -370,10 +306,12 @@ export const updateComboController = async (req: Request, res: Response): Promis
     const updatedIsActive = isActive !== undefined ? Boolean(isActive) : current.isActive;
     const updatedDisplayOrder = displayOrder !== undefined ? Number(displayOrder) : current.displayOrder;
     const updatedComboPrice = comboPrice !== undefined ? Math.max(0, Number(comboPrice)) : current.comboPrice;
-    const updatedOriginalPrice = originalPrice !== undefined ? Math.max(0, Number(originalPrice)) : current.originalPrice;
+    const updatedOriginalPrice =
+      originalPrice !== undefined ? Math.max(0, Number(originalPrice)) : current.originalPrice;
     const updatedSavings = Math.max(0, updatedOriginalPrice - updatedComboPrice);
-    const updatedItems = items !== undefined ? items : (Array.isArray(current.items) ? current.items : JSON.parse(current.items));
-    const updatedSizePricing = sizePricing !== undefined ? sizePricing : (current.sizePricing || {});
+    const updatedItems =
+      items !== undefined ? items : Array.isArray(current.items) ? current.items : JSON.parse(current.items);
+    const updatedSizePricing = sizePricing !== undefined ? sizePricing : current.sizePricing || {};
 
     const updatedRecord = {
       id: String(id),
@@ -388,28 +326,36 @@ export const updateComboController = async (req: Request, res: Response): Promis
       savings: updatedSavings,
       items: updatedItems,
       sizePricing: updatedSizePricing,
-      updatedAt: new Date().toISOString()
+      createdAt: current.createdAt,
+      updatedAt: new Date().toISOString(),
     };
 
-    try {
-      await sql`
-        UPDATE combos SET
-          name = ${updatedName},
-          subtitle = ${updatedSubtitle},
-          description = ${updatedDesc},
-          "isPopular" = ${updatedIsPopular},
-          "isActive" = ${updatedIsActive},
-          "displayOrder" = ${updatedDisplayOrder},
-          "originalPrice" = ${updatedOriginalPrice},
-          "comboPrice" = ${updatedComboPrice},
-          savings = ${updatedSavings},
-          items = ${JSON.stringify(updatedItems)}::jsonb,
-          "sizePricing" = ${JSON.stringify(updatedSizePricing)}::jsonb,
-          "updatedAt" = NOW()
-        WHERE id = ${String(id)}
-      `;
-    } catch {
-      // In-memory update
+    if (!usedFallback) {
+      try {
+        await sql`
+          UPDATE combos SET
+            name = ${updatedName},
+            subtitle = ${updatedSubtitle},
+            description = ${updatedDesc},
+            "isPopular" = ${updatedIsPopular},
+            "isActive" = ${updatedIsActive},
+            "displayOrder" = ${updatedDisplayOrder},
+            "originalPrice" = ${updatedOriginalPrice},
+            "comboPrice" = ${updatedComboPrice},
+            savings = ${updatedSavings},
+            items = ${JSON.stringify(updatedItems)}::jsonb,
+            "sizePricing" = ${JSON.stringify(updatedSizePricing)}::jsonb,
+            "updatedAt" = NOW()
+          WHERE id = ${String(id)}
+        `;
+      } catch (dbErr) {
+        if (isProduction()) {
+          throw dbErr;
+        }
+        const idx = inMemoryCombos.findIndex((c) => c.id === String(id));
+        if (idx !== -1) inMemoryCombos[idx] = updatedRecord;
+      }
+    } else {
       const idx = inMemoryCombos.findIndex((c) => c.id === String(id));
       if (idx !== -1) inMemoryCombos[idx] = updatedRecord;
     }
@@ -419,7 +365,7 @@ export const updateComboController = async (req: Request, res: Response): Promis
     res.json({
       success: true,
       message: 'Combo updated successfully',
-      combo: enriched[0]
+      combo: enriched[0],
     });
   } catch (err: any) {
     console.error('Error updating combo:', err);
@@ -431,11 +377,23 @@ export const updateComboController = async (req: Request, res: Response): Promis
 export const deleteComboController = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
+    let deleted = false;
 
     try {
-      await sql`DELETE FROM combos WHERE id = ${String(id)}`;
-    } catch {
+      const result = await sql`DELETE FROM combos WHERE id = ${String(id)} RETURNING id`;
+      deleted = result.length > 0;
+    } catch (dbErr) {
+      if (isProduction()) {
+        throw dbErr;
+      }
+      const prevLen = inMemoryCombos.length;
       inMemoryCombos = inMemoryCombos.filter((c) => c.id !== String(id));
+      deleted = inMemoryCombos.length < prevLen;
+    }
+
+    if (!deleted) {
+      res.status(404).json({ success: false, message: 'Combo not found' });
+      return;
     }
 
     res.json({ success: true, message: 'Combo deleted successfully' });
@@ -449,15 +407,20 @@ export const deleteComboController = async (req: Request, res: Response): Promis
 export const toggleActiveComboController = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    let newActiveState = true;
+    let newActiveState: boolean | null = null;
 
     try {
       const existing = await sql`SELECT "isActive" FROM combos WHERE id = ${String(id)}`;
       if (existing.length > 0) {
         newActiveState = !Boolean(existing[0].isActive);
-        await sql`UPDATE combos SET "isActive" = ${newActiveState}, "updatedAt" = NOW() WHERE id = ${String(id)}`;
+        await sql`
+          UPDATE combos SET "isActive" = ${newActiveState}, "updatedAt" = NOW() WHERE id = ${String(id)}
+        `;
       }
-    } catch {
+    } catch (dbErr) {
+      if (isProduction()) {
+        throw dbErr;
+      }
       const c = inMemoryCombos.find((it) => it.id === String(id));
       if (c) {
         c.isActive = !c.isActive;
@@ -465,10 +428,15 @@ export const toggleActiveComboController = async (req: Request, res: Response): 
       }
     }
 
+    if (newActiveState === null) {
+      res.status(404).json({ success: false, message: 'Combo not found' });
+      return;
+    }
+
     res.json({
       success: true,
       message: `Combo ${newActiveState ? 'activated' : 'deactivated'} successfully`,
-      isActive: newActiveState
+      isActive: newActiveState,
     });
   } catch (err) {
     console.error('Error toggling combo active status:', err);

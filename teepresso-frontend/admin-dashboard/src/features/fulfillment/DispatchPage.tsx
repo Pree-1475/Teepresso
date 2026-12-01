@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Search, Truck, Check, X, AlertCircle } from 'lucide-react';
 import styles from './DispatchPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 interface Order {
   id: string;
@@ -21,9 +21,9 @@ export function DispatchPage() {
   const fetchOrders = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/orders`);
+      const res = await adminFetch(`${API_BASE_URL}/orders`);
       const data = await res.json();
-      if (data.success && Array.isArray(data.orders)) {
+      if (res.ok && data.success && Array.isArray(data.orders)) {
         // Show orders that are approved and not yet delivered/dispatched
         const filtered = data.orders.filter((o: any) => 
           o.mockupStatus === 'Approved' && 
@@ -42,27 +42,32 @@ export function DispatchPage() {
     fetchOrders();
   }, []);
 
-    const executeUpdateStage = async (orderId: string, stage: string) => {
+  const executeUpdateStage = async (orderId: string, stage: string) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/orders/${orderId}`, {
+      const res = await adminFetch(`${API_BASE_URL}/orders/${orderId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ currentStage: stage })
       });
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success !== false) {
         setConfirmModal(null);
         fetchOrders();
+      } else {
+        alert(data?.message || 'Failed to update dispatch stage');
       }
     } catch (err) {
       console.error(err);
+      alert('Network error while updating dispatch stage');
     }
   };
 
   const filtered = orders.filter(item => {
+    const q = search.toLowerCase();
     return (
-      item.orderId.toLowerCase().includes(search.toLowerCase()) ||
-      item.customerName.toLowerCase().includes(search.toLowerCase()) ||
-      item.orgName.toLowerCase().includes(search.toLowerCase())
+      (item.orderId || '').toLowerCase().includes(q) ||
+      (item.customerName || '').toLowerCase().includes(q) ||
+      (item.orgName || '').toLowerCase().includes(q)
     );
   });
 

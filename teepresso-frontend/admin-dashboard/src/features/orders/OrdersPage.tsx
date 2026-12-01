@@ -1,21 +1,15 @@
 import React, { useState, useEffect } from 'react';
-const getUser = () => {
-  try {
-    const raw = localStorage.getItem('teepresso_user');
-    return raw ? JSON.parse(raw) : { role: 'admin' };
-  } catch {
-    return { role: 'admin' };
-  }
-};
 import { Search, Filter, Download, ShieldAlert, X, CheckCircle, Clock, Save, Truck, CreditCard, Package, Mic, FileText, Image as ImageIcon } from 'lucide-react';
 import styles from './OrdersPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch, getStoredAdminUser } from '@/common/config/api';
 import {
   GARMENT_VIEWS,
   PLACEMENT_REGIONS,
-  getFabricFilter,
+  resolveFabricHex,
+  formatSizesSummary,
   generateOrderMockupPdf,
   downloadRawArtwork,
+  downloadAudioFile,
 } from './utils/mockupPdfGenerator';
 
 interface OrderItem {
@@ -26,6 +20,7 @@ interface OrderItem {
   colorHex?: string;
   pattern?: string;
   size?: string;
+  sizes?: Record<string, number> | string[] | string;
   quantity?: number;
   qty?: number;
   totalPieces?: number;
@@ -42,6 +37,7 @@ interface Order {
   phone: string;
   orgName: string;
   orgType: string;
+  deliveryAddress?: string;
   productName: string;
   category: string;
   totalPieces: number;
@@ -69,11 +65,14 @@ const PRODUCTION_STAGES = [
 ];
 
 export function OrdersPage() {
-  const user = getUser();
+  const user = getStoredAdminUser();
   const isManager = user?.role === 'manager';
 
   const [orders, setOrders] = useState<Order[]>([]);
   const [search, setSearch] = useState('');
+  const [stageFilter, setStageFilter] = useState<string>('All');
+  const [paymentFilter, setPaymentFilter] = useState<string>('All');
+  const [filterOpen, setFilterOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   
@@ -96,6 +95,7 @@ export function OrdersPage() {
         phone: order.phone,
         orgName: order.orgName,
         orgType: order.orgType,
+        deliveryAddress: order.deliveryAddress,
         orderDate: order.orderDate,
         estimatedDelivery: order.estimatedDelivery,
         totalAmount: order.totalAmount,
@@ -103,7 +103,8 @@ export function OrdersPage() {
         productName: item.productName || item.name || order.productName,
         color: item.color,
         colorHex: item.colorHex,
-        size: item.size,
+        size: formatSizesSummary(item.sizes, item.size),
+        sizes: item.sizes,
         totalPieces: item.totalPieces || item.quantity || item.qty || order.totalPieces,
         notes: order.notes,
         placements: item.placements || {},
@@ -123,9 +124,9 @@ export function OrdersPage() {
   const fetchOrders = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/orders`);
+      const res = await adminFetch(`${API_BASE_URL}/orders`);
       const data = await res.json();
-      if (data.success && Array.isArray(data.orders)) {
+      if (res.ok && data.success && Array.isArray(data.orders)) {
         setOrders(data.orders);
       }
     } catch (err) {
@@ -150,18 +151,23 @@ export function OrdersPage() {
     setSaveSuccess(null);
     setSaveError(null);
 
+    const payload: Record<string, any> = {
+      currentStage: editStage,
+      paymentStatus: editPaymentStatus,
+      notes: editNotes
+    };
+    if (editStage === 'Mockup Approved') {
+      payload.mockupStatus = 'Approved';
+    }
+
     try {
-      const res = await fetch(`${API_BASE_URL}/orders/${selectedOrder.id}`, {
+      const res = await adminFetch(`${API_BASE_URL}/orders/${selectedOrder.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          currentStage: editStage,
-          paymentStatus: editPaymentStatus,
-          notes: editNotes
-        })
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
-      if (data.success && data.order) {
+      if (res.ok && data.success && data.order) {
         setSaveSuccess('Order updated successfully!');
         setSelectedOrder(data.order);
         // Refresh full table
@@ -180,13 +186,69 @@ export function OrdersPage() {
 
   const filtered = orders.filter(o => {
     const q = search.toLowerCase();
-    return (
+    const matchesSearch =
+      !q ||
       (o.orderId && o.orderId.toLowerCase().includes(q)) ||
       (o.customerName && o.customerName.toLowerCase().includes(q)) ||
       (o.orgName && o.orgName.toLowerCase().includes(q)) ||
-      (o.productName && o.productName.toLowerCase().includes(q))
-    );
+      (o.productName && o.productName.toLowerCase().includes(q));
+    const matchesStage = stageFilter === 'All' || (o.currentStage || 'Order Placed') === stageFilter;
+    const matchesPayment = paymentFilter === 'All' || (o.paymentStatus || 'Pending') === paymentFilter;
+    return matchesSearch && matchesStage && matchesPayment;
   });
+
+  const activeFilterCount = (stageFilter !== 'All' ? 1 : 0) + (paymentFilter !== 'All' ? 1 : 0);
+
+  const handleExportCsv = () => {
+    if (filtered.length === 0) {
+      alert('No orders match the current view to export.');
+      return;
+    }
+
+    const csvEscape = (val: any) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const headers = [
+      'Order ID',
+      'Customer',
+      'Organization',
+      'Org Type',
+      'Product',
+      'Category',
+      'Total Pieces',
+      'Total Amount',
+      'Payment Status',
+      'Production Stage',
+      'Priority',
+      'Order Date',
+      'Delivery Address',
+    ];
+
+    const rows = filtered.map(o => [
+      csvEscape(o.orderId || o.id),
+      csvEscape(isManager ? 'Masked' : (o.customerName || 'Customer')),
+      csvEscape(o.orgName || 'Individual'),
+      csvEscape(o.orgType || ''),
+      csvEscape(o.productName || 'Custom Apparel'),
+      csvEscape(o.category || 'Bulk Order'),
+      Number(o.totalPieces || 0),
+      Number(o.totalAmount || 0),
+      csvEscape(o.paymentStatus || 'Pending'),
+      csvEscape(o.currentStage || 'Order Placed'),
+      csvEscape(o.isUrgent ? 'Express' : 'Standard'),
+      csvEscape(o.orderDate || ''),
+      csvEscape(isManager ? 'Masked' : (o.deliveryAddress || '')),
+    ]);
+
+    const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `teepresso_orders_${Date.now()}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const getOrderVoiceNote = (order: Order): { url: string; duration?: number } | null => {
     if (order.voiceNoteUrl) {
@@ -237,12 +299,118 @@ export function OrdersPage() {
           />
         </div>
         
-        <div className={styles.filterGroup}>
-          <button className="erp-btn-secondary" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <div className={styles.filterGroup} style={{ position: 'relative' }}>
+          <button
+            type="button"
+            onClick={() => setFilterOpen(prev => !prev)}
+            className="erp-btn-secondary"
+            style={{
+              display: 'flex',
+              gap: '8px',
+              alignItems: 'center',
+              borderColor: activeFilterCount > 0 ? 'var(--color-primary)' : undefined,
+              color: activeFilterCount > 0 ? 'var(--color-primary-light)' : undefined,
+            }}
+          >
             <Filter size={14} />
-            <span>Filter</span>
+            <span>Filter{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}</span>
           </button>
-          <button className="erp-btn-secondary" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+
+          {filterOpen && (
+            <div
+              style={{
+                position: 'absolute',
+                top: 'calc(100% + 8px)',
+                right: 0,
+                zIndex: 50,
+                backgroundColor: 'var(--color-surface-white)',
+                border: '1px solid var(--color-border)',
+                borderRadius: 'var(--radius-md)',
+                padding: '14px',
+                minWidth: '250px',
+                boxShadow: 'var(--shadow-lg)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+              }}
+            >
+              <div>
+                <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '4px' }}>
+                  Production Stage
+                </label>
+                <select
+                  value={stageFilter}
+                  onChange={e => setStageFilter(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '6px 8px',
+                    borderRadius: '4px',
+                    border: '1px solid var(--color-border)',
+                    backgroundColor: 'var(--color-surface-beige)',
+                    color: 'var(--color-text-title)',
+                    fontSize: '12px',
+                  }}
+                >
+                  <option value="All">All Stages</option>
+                  {PRODUCTION_STAGES.map(stage => (
+                    <option key={stage} value={stage}>{stage}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '4px' }}>
+                  Payment Status
+                </label>
+                <select
+                  value={paymentFilter}
+                  onChange={e => setPaymentFilter(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '6px 8px',
+                    borderRadius: '4px',
+                    border: '1px solid var(--color-border)',
+                    backgroundColor: 'var(--color-surface-beige)',
+                    color: 'var(--color-text-title)',
+                    fontSize: '12px',
+                  }}
+                >
+                  <option value="All">All Payments</option>
+                  <option value="Paid">Paid</option>
+                  <option value="Pending">Pending</option>
+                  <option value="Partial Deposit">Partial Deposit</option>
+                </select>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStageFilter('All');
+                    setPaymentFilter('All');
+                  }}
+                  style={{ fontSize: '11px', color: 'var(--color-text-muted)', textDecoration: 'underline' }}
+                >
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFilterOpen(false)}
+                  className="erp-btn-primary"
+                  style={{ padding: '4px 10px', fontSize: '11px' }}
+                >
+                  Apply
+                </button>
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="erp-btn-secondary"
+            style={{ display: 'flex', gap: '8px', alignItems: 'center' }}
+          >
             <Download size={14} />
             <span>Export CSV</span>
           </button>
@@ -434,6 +602,7 @@ export function OrdersPage() {
                     <div><strong>Email:</strong> {selectedOrder.email || 'N/A'}</div>
                     <div><strong>Phone:</strong> {selectedOrder.phone || 'N/A'}</div>
                     <div><strong>Organization:</strong> {selectedOrder.orgName} ({selectedOrder.orgType || 'Individual'})</div>
+                    <div><strong>Delivery Address:</strong> {selectedOrder.deliveryAddress || 'N/A'}</div>
                   </div>
                 )}
               </div>
@@ -451,7 +620,15 @@ export function OrdersPage() {
                     <select
                       value={editPaymentStatus}
                       onChange={e => setEditPaymentStatus(e.target.value)}
-                      style={{ padding: '4px 8px', borderRadius: '4px', border: '1px solid var(--color-border)', fontSize: '12px', fontWeight: 600 }}
+                      style={{
+                        padding: '4px 8px',
+                        borderRadius: '4px',
+                        border: '1px solid var(--color-border)',
+                        backgroundColor: 'var(--color-surface-white)',
+                        color: 'var(--color-text-title)',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                      }}
                     >
                       <option value="Pending">Pending</option>
                       <option value="Paid">Paid</option>
@@ -518,7 +695,7 @@ export function OrdersPage() {
                         <td style={{ padding: '8px 12px', fontWeight: 600 }}>{item.productName || item.name || selectedOrder.productName}</td>
                         <td style={{ padding: '8px 12px' }}>{item.color || 'Default'}</td>
                         <td style={{ padding: '8px 12px' }}>{item.pattern || 'Standard'}</td>
-                        <td style={{ padding: '8px 12px', fontWeight: 700 }}>{item.size || 'M'}</td>
+                        <td style={{ padding: '8px 12px', fontWeight: 700 }}>{formatSizesSummary(item.sizes, item.size)}</td>
                         <td style={{ padding: '8px 12px' }}>{item.totalPieces || item.quantity || item.qty || 1} Pcs</td>
                         <td style={{ padding: '8px 12px', fontWeight: 600 }}>₹{Number(item.totalPrice || item.unitPrice || 0).toLocaleString('en-IN')}</td>
                       </tr>
@@ -534,7 +711,7 @@ export function OrdersPage() {
               const placedEntries = Object.entries(placements).filter(([, p]: [string, any]) => p && p.previewUrl);
               if (placedEntries.length === 0) return null;
 
-              const fabricFilter = getFabricFilter(item.color, item.colorHex);
+              const tintHex = resolveFabricHex(item.color, item.colorHex);
 
               return (
                 <div
@@ -599,12 +776,32 @@ export function OrdersPage() {
                             alignItems: 'center',
                           }}
                         >
-                          <div style={{ position: 'relative', width: '100%', aspectRatio: '1 / 1', backgroundColor: '#F7F4F0', borderRadius: '6px', overflow: 'hidden' }}>
+                          <div style={{ position: 'relative', width: '100%', aspectRatio: '1 / 1', backgroundColor: '#F7F4F0', borderRadius: '6px', overflow: 'hidden', isolation: 'isolate' }}>
                             <img
                               src={viewInfo.asset}
                               alt={viewInfo.label}
-                              style={{ width: '100%', height: '100%', objectFit: 'contain', filter: fabricFilter, display: 'block' }}
+                              style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
                             />
+                            {tintHex && tintHex !== '#FFFFFF' && (
+                              <div
+                                aria-hidden="true"
+                                style={{
+                                  position: 'absolute',
+                                  inset: 0,
+                                  backgroundColor: tintHex,
+                                  mixBlendMode: 'multiply',
+                                  WebkitMaskImage: `url(${viewInfo.asset})`,
+                                  maskImage: `url(${viewInfo.asset})`,
+                                  WebkitMaskSize: 'contain',
+                                  maskSize: 'contain',
+                                  WebkitMaskRepeat: 'no-repeat',
+                                  maskRepeat: 'no-repeat',
+                                  WebkitMaskPosition: 'center',
+                                  maskPosition: 'center',
+                                  pointerEvents: 'none',
+                                }}
+                              />
+                            )}
                             {viewPlacements.map(([pKey, pData]: [string, any]) => {
                               const region = PLACEMENT_REGIONS[pKey];
                               if (!region) return null;
@@ -681,7 +878,17 @@ export function OrdersPage() {
                             </div>
                             <button
                               type="button"
-                              onClick={() => downloadRawArtwork(pData.previewUrl, `${selectedOrder.orderId || selectedOrder.id}_${pKey}`)}
+                              onClick={async () => {
+                                try {
+                                  await downloadRawArtwork(
+                                    pData.previewUrl,
+                                    `${selectedOrder.orderId || selectedOrder.id}_${pKey}`
+                                  );
+                                } catch (err) {
+                                  console.error('Failed to download raw artwork:', err);
+                                  alert('Failed to download raw artwork file. Please try again.');
+                                }
+                              }}
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -744,11 +951,19 @@ export function OrdersPage() {
                       </span>
                     </div>
                   </div>
-                  <a
-                    href={voice.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    download={`voicenote_${selectedOrder.orderId || selectedOrder.id}.webm`}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await downloadAudioFile(
+                          voice.url,
+                          `voicenote_${selectedOrder.orderId || selectedOrder.id}`
+                        );
+                      } catch (err) {
+                        console.error('Failed to download voice note:', err);
+                        alert('Failed to download customer voice note.');
+                      }
+                    }}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -760,11 +975,12 @@ export function OrdersPage() {
                       padding: '4px 10px',
                       backgroundColor: '#FFFFFF',
                       border: '1px solid rgba(140, 91, 69, 0.2)',
-                      borderRadius: '4px'
+                      borderRadius: '4px',
+                      cursor: 'pointer'
                     }}
                   >
                     <Download size={12} /> Download Audio
-                  </a>
+                  </button>
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', width: '100%' }}>
@@ -790,8 +1006,18 @@ export function OrdersPage() {
                 rows={3}
                 value={editNotes}
                 onChange={e => setEditNotes(e.target.value)}
-                className={styles.searchInput}
-                style={{ width: '100%', padding: '10px', fontSize: '13px', borderRadius: '4px' }}
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  fontSize: '13px',
+                  borderRadius: '6px',
+                  border: '1px solid var(--color-border)',
+                  backgroundColor: 'var(--color-surface-beige)',
+                  color: 'var(--color-text-title)',
+                  outline: 'none',
+                  resize: 'vertical',
+                  boxSizing: 'border-box',
+                }}
                 placeholder="Enter internal production or customer notes..."
               />
             </div>

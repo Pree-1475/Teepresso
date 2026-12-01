@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { UserCheck, Plus, Trash2, Edit2, ShieldAlert, X } from 'lucide-react';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch, getStoredAdminUser } from '@/common/config/api';
 
 
 interface User {
@@ -31,14 +31,13 @@ export function UsersPage() {
   const [errorMsg, setErrorMsg] = useState('');
 
   // Get current user role
-  const storedUser = localStorage.getItem('teepresso_user');
-  const currentUser = storedUser ? JSON.parse(storedUser) : null;
+  const currentUser = getStoredAdminUser();
   const isAdmin = currentUser?.role === 'admin';
 
   const fetchUsers = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/auth/users`);
+      const res = await adminFetch(`${API_BASE_URL}/auth/users`);
       const data = await res.json();
       if (data.success) {
         setUsers(data.users.filter((u: any) => u.role !== 'customer'));
@@ -81,7 +80,7 @@ export function UsersPage() {
     setErrorMsg('');
 
     try {
-      const res = await fetch(`${API_BASE_URL}/auth/users`, {
+      const res = await adminFetch(`${API_BASE_URL}/auth/users`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, email, role, password, phone: '0000000000' }) // Default phone backend fallback
@@ -110,7 +109,7 @@ export function UsersPage() {
     setName(user.name);
     setEmail(user.email);
     setRole(user.role as any);
-    setPassword(user.password || '');
+    setPassword('');
     setErrorMsg('');
     setShowEditModal(true);
   };
@@ -122,10 +121,12 @@ export function UsersPage() {
     setErrorMsg('');
 
     try {
-      const res = await fetch(`${API_BASE_URL}/auth/users/${editingUser.id}`, {
+      const res = await adminFetch(`${API_BASE_URL}/auth/users/${editingUser.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, email, role, password })
+        body: JSON.stringify(
+          password.trim() ? { name, email, role, password } : { name, email, role }
+        )
       });
       const data = await res.json();
       if (data.success) {
@@ -150,7 +151,7 @@ export function UsersPage() {
   const handleDeleteUser = async (id: string) => {
     if (!confirm('Are you sure you want to revoke staff access for this user?')) return;
     try {
-      const res = await fetch(`${API_BASE_URL}/auth/users/${id}`, {
+      const res = await adminFetch(`${API_BASE_URL}/auth/users/${id}`, {
         method: 'DELETE'
       });
       const data = await res.json();
@@ -233,7 +234,7 @@ export function UsersPage() {
                       {user.role}
                     </span>
                   </td>
-                  <td className="text-mono" style={{ color: 'var(--color-text-muted)' }}>{user.password || '••••••••'}</td>
+                  <td className="text-mono" style={{ color: 'var(--color-text-muted)' }}>••••••••</td>
                   <td style={{ textAlign: 'right' }}>
                     <div style={{ display: 'inline-flex', gap: '12px' }}>
                       <button
@@ -446,8 +447,8 @@ export function UsersPage() {
               <div>
                 <label style={{ display: 'block', fontSize: '11px', color: 'var(--color-text-muted)', marginBottom: '6px', fontWeight: 600 }}>Password *</label>
                 <input
-                  required
-                  type="text"
+                  type="password"
+                  placeholder="Leave blank to keep current password"
                   value={password}
                   onChange={e => setPassword(e.target.value)}
                   style={{ width: '100%', padding: '10px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border)', background: 'var(--color-canvas-bg)', color: 'var(--color-text-title)' }}

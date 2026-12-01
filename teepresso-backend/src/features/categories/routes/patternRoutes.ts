@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { requireAuth, requireRole } from '../../../config/auth.js';
 import {
   getPatternsController,
   createPatternController,
@@ -10,9 +11,9 @@ import {
 const router = Router();
 
 router.get('/', getPatternsController);
-router.post('/', createPatternController);
-router.post('/reorder', reorderPatternsController);
-router.put('/:id', updatePatternController);
-router.delete('/:id', deletePatternController);
+router.post('/', requireAuth, requireRole('admin', 'manager', 'editor'), createPatternController);
+router.post('/reorder', requireAuth, requireRole('admin', 'manager', 'editor'), reorderPatternsController);
+router.put('/:id', requireAuth, requireRole('admin', 'manager', 'editor'), updatePatternController);
+router.delete('/:id', requireAuth, requireRole('admin', 'manager', 'editor'), deletePatternController);
 
 export default router;

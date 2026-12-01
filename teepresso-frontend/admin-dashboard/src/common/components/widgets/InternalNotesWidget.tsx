@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { StickyNote, X, Edit2, Check, AlertTriangle } from 'lucide-react';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 export function InternalNotesWidget({ userRole }: { userRole: string }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -15,9 +15,9 @@ export function InternalNotesWidget({ userRole }: { userRole: string }) {
 
   const fetchNotes = async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/settings`);
+      const res = await adminFetch(`${API_BASE_URL}/settings`);
       const data = await res.json();
-      if (data.success && data.settings?.internal_notes) {
+      if (res.ok && data.success && data.settings?.internal_notes) {
         setNotes(data.settings.internal_notes);
       }
     } catch (err) {
@@ -28,11 +28,16 @@ export function InternalNotesWidget({ userRole }: { userRole: string }) {
   const saveNotes = async () => {
     setSaving(true);
     try {
-      await fetch(`${API_BASE_URL}/settings`, {
+      const res = await adminFetch(`${API_BASE_URL}/settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key: 'internal_notes', value: notes })
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        alert(data.message || 'Failed to save internal notes');
+        return;
+      }
       setIsEditing(false);
     } catch (err) {
       console.error('Failed to save notes:', err);

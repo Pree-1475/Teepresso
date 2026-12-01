@@ -4,7 +4,7 @@ import { useCart } from '@/features/cart/context/CartContext';
 import { useAuth } from '@/features/auth/context/AuthContext';
 import { CheckCircle, ShieldCheck, ArrowLeft, Mic, Lock, X, LogIn, UserPlus } from 'lucide-react';
 import styles from './CheckoutPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, customerFetch, getCustomerToken } from '@/common/config/api';
 
 export function CheckoutPage() {
   const navigate = useNavigate();
@@ -70,7 +70,13 @@ export function CheckoutPage() {
   const orderVoiceNote = itemWithVoice?.voiceNote || itemWithVoice?.artwork?.voiceNote || null;
   const orderVoiceNoteDuration = itemWithVoice?.voiceNoteDuration || itemWithVoice?.artwork?.voiceNoteDuration || null;
 
-  const submitOrder = async (overrideUser?: { name: string; email: string; phone: string }) => {
+  const submitOrder = async (overrideUser?: { name: string; email: string; phone: string; token?: string }) => {
+    const authToken = overrideUser?.token || getCustomerToken();
+    if (!authToken) {
+      setShowAuthModal(true);
+      return;
+    }
+
     setIsSubmitting(true);
     setErrorMessage(null);
 
@@ -79,23 +85,65 @@ export function CheckoutPage() {
     const activePhone = (overrideUser?.phone || customerInfo.phone).trim();
 
     // Format all multi-item cart entries cleanly for database JSONB storage
-    const formattedItems = cart.items.map(item => ({
-      id: item.id,
-      productName: item.name,
-      category: item.category || 'Custom Apparel',
-      totalPieces: item.totalItemQuantity,
-      unitPrice: Math.round(item.totalItemPrice / (item.totalItemQuantity || 1)),
-      totalPrice: item.totalItemPrice,
-      color: item.colorVariants?.[0]?.color || 'Default',
-      colorHex: item.colorVariants?.[0]?.colorHex || '#FFFFFF',
-      size: Object.keys(item.colorVariants?.[0]?.sizes || {}).find(k => (item.colorVariants[0].sizes[k] || 0) > 0) || 'M',
-      sizes: item.colorVariants?.[0]?.sizes || {},
-      quantity: item.totalItemQuantity,
-      artworkMode: item.artwork?.mode || 'none',
-      placements: item.artwork?.placements || {},
-      voiceNote: item.voiceNote || item.artwork?.voiceNote || null,
-      voiceNoteDuration: item.voiceNoteDuration || item.artwork?.voiceNoteDuration || null,
-    }));
+    const formattedItems = cart.items.map(item => {
+      const variants = Array.isArray(item.colorVariants) ? item.colorVariants : [];
+      const primaryVariant = variants[0];
+      const primarySizes = item.requiresSizes === false ? {} : (primaryVariant?.sizes || {});
+
+      const formatVariantSizes = (sizesObj: Record<string, number>) =>
+        Object.entries(sizesObj)
+          .filter(([, q]) => (q || 0) > 0)
+          .map(([k, q]) => `${k}: ${q}`)
+          .join(', ');
+
+      let sizeSummary = 'Standard';
+      if (item.requiresSizes !== false) {
+        if (variants.length > 1) {
+          sizeSummary = variants
+            .map(v => {
+              const s = formatVariantSizes(v.sizes || {});
+              return s ? `${v.color} (${s})` : '';
+            })
+            .filter(Boolean)
+            .join('; ') || 'Standard';
+        } else {
+          sizeSummary = formatVariantSizes(primarySizes) || 'Standard';
+        }
+      }
+
+      const cleanPlacements = Object.fromEntries(
+        Object.entries(item.artwork?.placements || {}).map(([k, p]) => [
+          k,
+          { ...p, file: null },
+        ])
+      );
+
+      const itemVoice = item.voiceNote || item.artwork?.voiceNote || null;
+      const itemVoiceDuration = item.voiceNoteDuration ?? item.artwork?.voiceNoteDuration ?? null;
+      const isDuplicateTopVoice = Boolean(itemVoice && orderVoiceNote && itemVoice === orderVoiceNote);
+
+      return {
+        id: item.id,
+        productId: item.productId,
+        productName: item.name,
+        category: item.category || 'Custom Apparel',
+        totalPieces: item.totalItemQuantity,
+        unitPrice: Math.round(item.totalItemPrice / (item.totalItemQuantity || 1)),
+        totalPrice: item.totalItemPrice,
+        color: variants.length > 1
+          ? variants.map(v => v.color).filter(Boolean).join(', ') || 'Default'
+          : (primaryVariant?.color || 'Default'),
+        colorHex: primaryVariant?.colorHex || '#FFFFFF',
+        size: sizeSummary,
+        sizes: primarySizes,
+        ...(variants.length > 1 ? { colorVariants: variants } : {}),
+        quantity: item.totalItemQuantity,
+        artworkMode: item.artwork?.mode || 'none',
+        placements: cleanPlacements,
+        voiceNote: isDuplicateTopVoice ? null : itemVoice,
+        voiceNoteDuration: isDuplicateTopVoice ? null : (itemVoice ? itemVoiceDuration : null),
+      };
+    });
 
     const totalPieces = cart.items.reduce((sum, item) => sum + item.totalItemQuantity, 0);
 
@@ -122,14 +170,25 @@ export function CheckoutPage() {
     };
 
     try {
-      const res = await fetch(`${API_BASE_URL}/orders/create`, {
+      const res = await customerFetch(`${API_BASE_URL}/orders/create`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify(payload)
       });
-      const data = await res.json();
 
-      if (data.success && data.order) {
+      if (res.status === 401) {
+        setErrorMessage('Your session expired. Please sign in again to place your order.');
+        setAuthError(null);
+        setShowAuthModal(true);
+        return;
+      }
+
+      const data = await res.json().catch(() => ({}));
+
+      if (res.ok && data.success && data.order) {
         setConfirmedOrderId(data.order.orderId || data.order.id);
         setOrderComplete(true);
         clearCart();
@@ -146,7 +205,7 @@ export function CheckoutPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAuthenticated) {
+    if (!isAuthenticated || !getCustomerToken()) {
       setAuthName(customerInfo.name);
       setAuthPhone(customerInfo.phone);
       setAuthEmail(customerInfo.email);
@@ -173,19 +232,28 @@ export function CheckoutPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bodyPayload)
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
-      if (data.success && data.user) {
+      if (res.ok && data.success && data.user && data.token) {
         const loggedUser = {
           id: data.user.id,
           name: data.user.name || authName || customerInfo.name || 'Customer',
-          email: data.user.email || authEmail || customerInfo.email,
+          email: data.user.email || '',
           phone: data.user.phone || authPhone || customerInfo.phone || '',
-          role: data.user.role || 'customer'
+          role: data.user.role || 'customer',
+          orgName: data.user.orgName,
+          orgType: data.user.orgType,
+          createdAt: data.user.createdAt,
+          token: data.token,
         };
         setUserSession(loggedUser);
         setShowAuthModal(false);
-        await submitOrder(loggedUser);
+        await submitOrder({
+          name: loggedUser.name,
+          email: loggedUser.email || customerInfo.email,
+          phone: loggedUser.phone || customerInfo.phone,
+          token: data.token,
+        });
       } else {
         setAuthError(data.message || (authMode === 'login' ? 'Invalid email/phone or password' : 'Registration failed'));
       }
@@ -221,7 +289,7 @@ export function CheckoutPage() {
   return (
     <div className={styles.pageContainer}>
       <div className="container">
-        
+
         <button className="btn-link" style={{ marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '8px', background: 'none', border: 'none', cursor: 'pointer', fontWeight: 600 }} onClick={() => navigate(-1)}>
           <ArrowLeft size={18} /> Back to Cart
         </button>
@@ -233,9 +301,9 @@ export function CheckoutPage() {
         )}
 
         <form onSubmit={handleSubmit} className={styles.checkoutLayout}>
-          
+
           <div className={styles.checkoutForm}>
-            
+
             {!isAuthenticated && (
               <div className={styles.sectionBlock} style={{ background: '#f9fafb', border: 'none' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -295,7 +363,7 @@ export function CheckoutPage() {
             {/* Customization & Additional Instructions */}
             <div className={styles.sectionBlock}>
               <h2 className={styles.sectionTitle}>Customization & Delivery Instructions</h2>
-              
+
               {orderVoiceNote && (
                 <div style={{
                   display: 'flex',
@@ -354,7 +422,7 @@ export function CheckoutPage() {
 
           <div className={styles.checkoutSummary}>
             <h3 className={styles.summaryTitle}>Order Summary</h3>
-            
+
             <div style={{ marginBottom: '24px' }}>
               {cart.items.map(item => (
                 <div key={item.id} className={styles.summaryItem} style={{ flexDirection: 'column', gap: '4px' }}>
@@ -382,7 +450,7 @@ export function CheckoutPage() {
               <span>Subtotal</span>
               <span>₹{cart.subtotal.toLocaleString('en-IN')}</span>
             </div>
-            
+
             {isUrgent && (
               <div className={styles.summaryItem}>
                 <span style={{ color: '#a16207' }}>Urgent Processing (+20%)</span>

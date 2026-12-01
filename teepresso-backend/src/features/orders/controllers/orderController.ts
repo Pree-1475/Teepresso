@@ -1,113 +1,254 @@
-import { uploadBase64ToGCS, processVoiceNoteUpload } from '../../../config/storageService.js';
+import crypto from 'crypto';
 import { Request, Response } from 'express';
 import { sql } from '../../../config/db.js';
+import { isStaffRole, timingSafeEqualStrings } from '../../../config/auth.js';
+import { processImageUpload, processVoiceNoteUpload, ValidationError } from '../../../config/storageService.js';
+import { productsDatabase } from '../../products/models/productModel.js';
 
-
-const processImageUpload = async (imageStr: string | undefined, pathPrefix: string): Promise<string> => {
-  if (!imageStr) return '';
-  if (imageStr.startsWith('http://') || imageStr.startsWith('https://')) return imageStr;
-
-  try {
-    const fileName = `${pathPrefix}/ord_${Date.now()}_${Math.floor(Math.random() * 1000)}.webp`;
-    return await uploadBase64ToGCS(imageStr, fileName);
-  } catch (err) {
-    console.error('Failed to upload image to GCS, storing fallback:', err);
-    return imageStr;
+const parseJsonField = <T>(val: unknown, fallback: T): T => {
+  if (val === null || val === undefined) return fallback;
+  if (typeof val === 'string') {
+    try {
+      return JSON.parse(val) as T;
+    } catch {
+      return fallback;
+    }
   }
+  return val as T;
+};
+
+const formatOrderRow = (order: any) => ({
+  ...order,
+  isUrgent: Boolean(order.isUrgent),
+  hasWatermark: Boolean(order.hasWatermark),
+  whatsappNotificationSent: Boolean(order.whatsappNotificationSent),
+  items: parseJsonField<any[]>(order.items, []),
+  dispatchDetails: parseJsonField<Record<string, any>>(order.dispatchDetails, {}),
+  paymentDetails: parseJsonField<Record<string, any> | null>(order.paymentDetails, null),
+});
+
+const formatRedactedProofOrder = (order: any) => ({
+  id: order.id,
+  orderId: order.orderId,
+  productName: order.productName,
+  category: order.category,
+  totalPieces: order.totalPieces,
+  orderDate: order.orderDate,
+  estimatedDelivery: order.estimatedDelivery,
+  currentStage: order.currentStage,
+  mockupUrl: order.mockupUrl,
+  mockupStatus: order.mockupStatus,
+  revisionNote: order.revisionNote ?? null,
+  hasWatermark: Boolean(order.hasWatermark),
+  items: parseJsonField<any[]>(order.items, []),
+});
+
+const normalizePhoneCompact = (phone: unknown): string =>
+  typeof phone === 'string' ? phone.trim().replace(/[\s\-()]+/g, '') : '';
+
+const isAuthorizedForOrderProof = (
+  req: Request,
+  order: any,
+  tokenInput: unknown,
+  emailOrPhoneInput: unknown
+): { authorized: boolean; isStaff: boolean } => {
+  if (req.user && isStaffRole(req.user.role)) {
+    return { authorized: true, isStaff: true };
+  }
+
+  const candidateToken = typeof tokenInput === 'string' ? tokenInput.trim() : '';
+  const orderToken = typeof order.approvalToken === 'string' ? order.approvalToken.trim() : '';
+  if (candidateToken && orderToken && timingSafeEqualStrings(candidateToken, orderToken)) {
+    return { authorized: true, isStaff: false };
+  }
+
+  const candidateContact = typeof emailOrPhoneInput === 'string' ? emailOrPhoneInput.trim() : '';
+  if (candidateContact) {
+    const orderEmail = typeof order.email === 'string' ? order.email.trim().toLowerCase() : '';
+    if (orderEmail && candidateContact.toLowerCase() === orderEmail) {
+      return { authorized: true, isStaff: false };
+    }
+
+    const compactCandidatePhone = normalizePhoneCompact(candidateContact);
+    const compactOrderPhone = normalizePhoneCompact(order.phone);
+    if (compactCandidatePhone && compactOrderPhone && compactCandidatePhone === compactOrderPhone) {
+      return { authorized: true, isStaff: false };
+    }
+  }
+
+  return { authorized: false, isStaff: false };
+};
+
+const resolveAuthoritativeUnitPrice = (
+  product: { startingPrice: number; tiers?: unknown },
+  qty: number
+): number => {
+  const tiersRaw = parseJsonField<Array<{ minQty: number; price: number }>>(product.tiers, []);
+  if (Array.isArray(tiersRaw) && tiersRaw.length > 0) {
+    const validTiers = tiersRaw
+      .map((t) => ({ minQty: Number(t.minQty || 0), price: Number(t.price || 0) }))
+      .filter((t) => Number.isFinite(t.price) && t.price > 0)
+      .sort((a, b) => a.minQty - b.minQty);
+
+    if (validTiers.length > 0) {
+      let matched = validTiers[0];
+      for (const tier of validTiers) {
+        if (qty >= tier.minQty) {
+          matched = tier;
+        }
+      }
+      return Math.round(matched.price);
+    }
+  }
+
+  return Math.round(Number(product.startingPrice || 0));
+};
+
+const processOrderItemsAssets = async (items: any[], voicePrefix: string): Promise<any[]> => {
+  return Promise.all(
+    items.map(async (rawItem: any) => {
+      const item = { ...rawItem };
+      if (item.placements && typeof item.placements === 'object') {
+        const updatedPlacements: Record<string, any> = { ...item.placements };
+        for (const key of Object.keys(updatedPlacements)) {
+          const placement = updatedPlacements[key];
+          if (placement && placement.previewUrl) {
+            updatedPlacements[key] = {
+              ...placement,
+              previewUrl: await processImageUpload(placement.previewUrl, 'mockups', 'ord'),
+            };
+          }
+        }
+        item.placements = updatedPlacements;
+      }
+
+      if (item.voiceNote) {
+        item.voiceNote = await processVoiceNoteUpload(item.voiceNote, voicePrefix);
+      }
+      if (item.artwork && typeof item.artwork === 'object' && item.artwork.voiceNote) {
+        item.artwork = {
+          ...item.artwork,
+          voiceNote: await processVoiceNoteUpload(item.artwork.voiceNote, voicePrefix),
+        };
+      }
+
+      return item;
+    })
+  );
 };
 
 export const getOrdersController = async (_req: Request, res: Response): Promise<void> => {
   try {
     const orders = await sql`SELECT * FROM orders ORDER BY "createdAt" DESC`;
-    res.json({ success: true, orders });
+    res.json({ success: true, orders: orders.map(formatOrderRow) });
   } catch (err) {
     console.error('Error fetching orders:', err);
     res.status(500).json({ success: false, message: 'Server error fetching orders' });
   }
 };
 
+export const getMyOrdersController = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userEmail = typeof req.user?.email === 'string' ? req.user.email.trim().toLowerCase() : '';
+    const userPhone = normalizePhoneCompact(req.user?.phone);
+
+    if (!userEmail && !userPhone) {
+      res.json({ success: true, orders: [] });
+      return;
+    }
+
+    const orders = await sql`
+      SELECT * FROM orders
+      WHERE (
+        (${userEmail} <> '' AND LOWER(TRIM(COALESCE(email, ''))) = ${userEmail})
+        OR
+        (
+          ${userPhone} <> ''
+          AND REPLACE(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(phone, '')), ' ', ''), '-', ''), '(', ''), ')', '') = ${userPhone}
+        )
+      )
+      ORDER BY "createdAt" DESC
+    `;
+
+    res.json({ success: true, orders: orders.map(formatOrderRow) });
+  } catch (err) {
+    console.error('Error fetching user orders:', err);
+    res.status(500).json({ success: false, message: 'Server error fetching your orders' });
+  }
+};
+
 export const createOfflineOrderController = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { customerName, phone, orgName, productName, category, totalPieces, totalAmount, paymentStatus,  notes } = req.body;
+    const {
+      customerName,
+      email,
+      phone,
+      orgName,
+      productName,
+      category,
+      totalPieces,
+      totalAmount,
+      paymentStatus,
+      isUrgent,
+      deliveryAddress,
+      notes,
+    } = req.body;
 
-    const processedItems = await Promise.all((Array.isArray(req.body.items) ? req.body.items : []).map(async (item: any) => {
-      if (item.placements && typeof item.placements === 'object') {
-        for (const key of Object.keys(item.placements)) {
-          if (item.placements[key] && item.placements[key].previewUrl) {
-             item.placements[key].previewUrl = await processImageUpload(item.placements[key].previewUrl, 'mockups');
-          }
-        }
-      }
-      return item;
-    }));
-    const items = processedItems;
-    
+    const rawItems = Array.isArray(req.body.items) ? req.body.items : [];
+    const items = await processOrderItemsAssets(rawItems, 'offline_item');
 
-    const orderId = `TP-${new Date().getFullYear()}-OFFLINE-${Math.floor(1000 + Math.random() * 9000)}`;
+    const orderId = `TP-${new Date().getFullYear()}-OFFLINE-${crypto.randomInt(1000, 10000)}`;
     const dateStr = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
     const deliveryDate = new Date();
     deliveryDate.setDate(deliveryDate.getDate() + 5);
     const deliveryStr = deliveryDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    const id = `ord_${Date.now()}`;
+    const id = `ord_${crypto.randomUUID()}`;
+    const approvalToken = crypto.randomBytes(24).toString('hex');
 
-    const newOrder = {
-      id,
-      orderId,
-      customerName: customerName || 'Walk-in Customer',
-      email: 'offline-customer@teepresso.com',
-      phone: phone || '',
-      orgName: orgName || 'Offline Customer Walkin',
-      orgType: 'Offline',
-      productName: productName || 'Custom Apparel',
-      category: category || 'General',
-      totalPieces: Number(totalPieces || 1),
-      totalAmount: Number(totalAmount || 0),
-      orderDate: dateStr,
-      estimatedDelivery: deliveryStr,
-      currentStage: 'Order Placed',
-      isUrgent: false,
-      paymentStatus: paymentStatus || 'Pending',
-      paymentDetails: null,
-      mockupUrl: 'https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&q=80&w=250',
-      mockupStatus: 'Pending Editing',
-      softCopyUrl: null,
-      hasWatermark: true,
-      whatsappNotificationSent: false,
-      dispatchDetails: JSON.stringify({
-        pieceCountVerified: false,
-        qualityPassed: false,
-        shippingLabelGenerated: false,
-        invoiceGenerated: false,
-        shippingPartner: '',
-        trackingNumber: '',
-      }),
-      notes: notes || 'Offline Order',
-      items: JSON.stringify(Array.isArray(items) ? items : [])
+    const dispatchDetailsObj = {
+      pieceCountVerified: false,
+      qualityPassed: false,
+      shippingLabelGenerated: false,
+      invoiceGenerated: false,
+      shippingPartner: '',
+      trackingNumber: '',
     };
 
-    await sql`
+    const inserted = await sql`
       INSERT INTO orders (
         id, "orderId", "customerName", email, phone, "orgName", "orgType",
         "productName", category, "totalPieces", "totalAmount", "orderDate",
         "estimatedDelivery", "currentStage", "isUrgent", "paymentStatus",
         "paymentDetails", "mockupUrl", "mockupStatus", "softCopyUrl",
-        "hasWatermark", "whatsappNotificationSent", "dispatchDetails", notes, items
+        "hasWatermark", "whatsappNotificationSent", "dispatchDetails",
+        "deliveryAddress", "approvalToken", notes, items
       ) VALUES (
-        ${newOrder.id}, ${newOrder.orderId}, ${newOrder.customerName}, ${newOrder.email}, ${newOrder.phone}, ${newOrder.orgName}, ${newOrder.orgType},
-        ${newOrder.productName}, ${newOrder.category}, ${newOrder.totalPieces}, ${newOrder.totalAmount}, ${newOrder.orderDate},
-        ${newOrder.estimatedDelivery}, ${newOrder.currentStage}, ${newOrder.isUrgent}, ${newOrder.paymentStatus},
-        ${newOrder.paymentDetails}, ${newOrder.mockupUrl}, ${newOrder.mockupStatus}, ${newOrder.softCopyUrl},
-        ${newOrder.hasWatermark}, ${newOrder.whatsappNotificationSent}, ${newOrder.dispatchDetails}::jsonb, ${newOrder.notes}, ${newOrder.items}::jsonb
+        ${id}, ${orderId}, ${customerName || 'Walk-in Customer'},
+        ${typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : 'offline-customer@teepresso.com'},
+        ${phone || ''}, ${orgName || 'Offline Customer Walkin'}, 'Offline',
+        ${productName || 'Custom Apparel'}, ${category || 'General'},
+        ${Number(totalPieces || 1)}, ${Math.round(Number(totalAmount || 0))}, ${dateStr},
+        ${deliveryStr}, 'Order Placed', ${Boolean(isUrgent)}, ${paymentStatus || 'Pending'},
+        ${null}, 'https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&q=80&w=250',
+        'Pending Editing', ${null}, true, false,
+        ${JSON.stringify(dispatchDetailsObj)}::jsonb,
+        ${deliveryAddress || null}, ${approvalToken}, ${notes || 'Offline Order'},
+        ${JSON.stringify(items)}::jsonb
       )
+      RETURNING *
     `;
 
     res.status(201).json({
       success: true,
-      order: newOrder,
+      order: formatOrderRow(inserted[0]),
     });
-  } catch (err) {
+  } catch (err: any) {
+    if (err instanceof ValidationError) {
+      res.status(err.statusCode).json({ success: false, message: err.message });
+      return;
+    }
     console.error('Error creating offline order:', err);
-    res.status(500).json({ success: false, message: (err as Error).message || 'Server error creating order' });
+    res.status(500).json({ success: false, message: err.message || 'Server error creating order' });
   }
 };
 
@@ -121,9 +262,22 @@ export const collectQRPaymentController = async (req: Request, res: Response): P
     }
 
     const order = orders[0];
-    const upiVpa = 'teepresso@upi';
-    const payeeName = 'Teepresso Enterprise';
-    const upiPayload = `upi://pay?pa=${upiVpa}&pn=${encodeURIComponent(payeeName)}&am=${order.totalAmount}&cu=INR&tn=Order_${order.orderId}`;
+
+    let upiVpa = 'teepresso@upi';
+    let payeeName = 'Teepresso Enterprise';
+    const settingsRows = await sql`
+      SELECT key, value FROM settings WHERE key IN ('upiVpa', 'payeeName')
+    `;
+    for (const row of settingsRows) {
+      const parsedVal = parseJsonField<string>(row.value, '');
+      if (row.key === 'upiVpa' && typeof parsedVal === 'string' && parsedVal.trim()) {
+        upiVpa = parsedVal.trim();
+      } else if (row.key === 'payeeName' && typeof parsedVal === 'string' && parsedVal.trim()) {
+        payeeName = parsedVal.trim();
+      }
+    }
+
+    const upiPayload = `upi://pay?pa=${encodeURIComponent(upiVpa)}&pn=${encodeURIComponent(payeeName)}&am=${order.totalAmount}&cu=INR&tn=Order_${order.orderId}`;
     const qrImage = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(upiPayload)}`;
 
     res.json({
@@ -132,7 +286,7 @@ export const collectQRPaymentController = async (req: Request, res: Response): P
       qrUrl: qrImage,
       amount: order.totalAmount,
       orderId: order.orderId,
-      vpa: upiVpa
+      vpa: upiVpa,
     });
   } catch (err) {
     console.error('Error collecting QR payment:', err);
@@ -145,18 +299,27 @@ export const confirmOfflinePaymentController = async (req: Request, res: Respons
     const { id } = req.params;
     const paymentDetails = JSON.stringify({
       method: 'QR Code',
-      transactionId: `TXN-UPI-${Math.floor(100000000 + Math.random() * 900000000)}`,
+      transactionId: `TXN-UPI-${crypto.randomInt(100000000, 1000000000)}`,
       date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
     });
 
-    await sql`
-      UPDATE orders 
+    const updated = await sql`
+      UPDATE orders
       SET "paymentStatus" = 'Paid', "paymentDetails" = ${paymentDetails}::jsonb
       WHERE id = ${id}
+      RETURNING *
     `;
 
-    const updated = await sql`SELECT * FROM orders WHERE id = ${id}`;
-    res.json({ success: true, message: 'Payment confirmed via QR code successfully', order: updated[0] });
+    if (updated.length === 0) {
+      res.status(404).json({ success: false, message: 'Order not found' });
+      return;
+    }
+
+    res.json({
+      success: true,
+      message: 'Payment confirmed via QR code successfully',
+      order: formatOrderRow(updated[0]),
+    });
   } catch (err) {
     console.error('Error confirming payment:', err);
     res.status(500).json({ success: false, message: 'Server error' });
@@ -168,14 +331,39 @@ export const updateOrderStageController = async (req: Request, res: Response): P
     const { id } = req.params;
     const { stage } = req.body;
 
-    await sql`
-      UPDATE orders 
-      SET "currentStage" = ${stage}
-      WHERE id = ${id}
-    `;
+    if (!stage || typeof stage !== 'string' || !stage.trim()) {
+      res.status(400).json({ success: false, message: 'Stage is required' });
+      return;
+    }
 
-    const updated = await sql`SELECT * FROM orders WHERE id = ${id}`;
-    res.json({ success: true, message: `Order stage updated to ${stage}`, order: updated[0] });
+    const cleanStage = stage.trim();
+    const updated =
+      cleanStage === 'Mockup Approved'
+        ? await sql`
+            UPDATE orders
+            SET "currentStage" = ${cleanStage},
+                "mockupStatus" = 'Approved',
+                "hasWatermark" = false
+            WHERE id = ${id}
+            RETURNING *
+          `
+        : await sql`
+            UPDATE orders
+            SET "currentStage" = ${cleanStage}
+            WHERE id = ${id}
+            RETURNING *
+          `;
+
+    if (updated.length === 0) {
+      res.status(404).json({ success: false, message: 'Order not found' });
+      return;
+    }
+
+    res.json({
+      success: true,
+      message: `Order stage updated to ${cleanStage}`,
+      order: formatOrderRow(updated[0]),
+    });
   } catch (err) {
     console.error('Error updating order stage:', err);
     res.status(500).json({ success: false, message: 'Server error' });
@@ -185,52 +373,126 @@ export const updateOrderStageController = async (req: Request, res: Response): P
 export const updateOrderMockupController = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const { mockupUrl, softCopyUrl, status, action, revisionNote } = req.body;
+    const {
+      mockupUrl,
+      softCopyUrl,
+      status,
+      action,
+      revisionNote,
+      token,
+      approvalToken,
+      emailOrPhone,
+    } = req.body;
 
-    let finalMockupUrl = mockupUrl;
-    let finalSoftCopyUrl = softCopyUrl;
+    const existingRows = await sql`
+      SELECT * FROM orders WHERE id = ${id} OR "orderId" = ${id} LIMIT 1
+    `;
+    if (existingRows.length === 0) {
+      res.status(404).json({ success: false, message: 'Order not found' });
+      return;
+    }
 
-    if (mockupUrl && mockupUrl.startsWith('data:')) {
-      try {
-        finalMockupUrl = await uploadBase64ToGCS(mockupUrl, `mockups/order_${id}_${Date.now()}.png`);
-      } catch (e) {
-        console.error('Failed to upload mockup to GCS:', e);
+    const existingOrder = existingRows[0];
+    const auth = isAuthorizedForOrderProof(
+      req,
+      existingOrder,
+      approvalToken || token || req.query.token,
+      emailOrPhone || req.query.emailOrPhone
+    );
+
+    if (!auth.authorized) {
+      res.status(403).json({
+        success: false,
+        requiresVerification: true,
+        orderId: existingOrder.orderId,
+        message: 'Verify your order token, email, or phone number (or sign in as staff) to update this mockup.',
+      });
+      return;
+    }
+
+    if (!auth.isStaff) {
+      if (mockupUrl !== undefined || softCopyUrl !== undefined || action !== undefined) {
+        res.status(403).json({
+          success: false,
+          message: 'Customers can only approve or request revisions for a mockup.',
+        });
+        return;
+      }
+
+      if (status !== 'Approved' && status !== 'Revision Requested') {
+        res.status(400).json({
+          success: false,
+          message: "Status must be 'Approved' or 'Revision Requested'",
+        });
+        return;
       }
     }
 
-    if (softCopyUrl && softCopyUrl.startsWith('data:')) {
-      try {
-        finalSoftCopyUrl = await uploadBase64ToGCS(softCopyUrl, `softcopies/order_${id}_${Date.now()}.png`);
-      } catch (e) {
-        console.error('Failed to upload soft copy to GCS:', e);
+    let nextMockupUrl: string | null = existingOrder.mockupUrl ?? null;
+    let nextSoftCopyUrl: string | null = existingOrder.softCopyUrl ?? null;
+
+    if (auth.isStaff) {
+      if (mockupUrl !== undefined) {
+        nextMockupUrl = mockupUrl
+          ? await processImageUpload(mockupUrl, 'mockups', `order_${existingOrder.id}`)
+          : null;
+      }
+      if (softCopyUrl !== undefined) {
+        nextSoftCopyUrl = softCopyUrl
+          ? await processImageUpload(softCopyUrl, 'softcopies', `order_${existingOrder.id}`)
+          : null;
       }
     }
 
-    if (finalMockupUrl) {
-      await sql`UPDATE orders SET "mockupUrl" = ${finalMockupUrl} WHERE id = ${id}`;
-    }
-    if (finalSoftCopyUrl) {
-      await sql`UPDATE orders SET "softCopyUrl" = ${finalSoftCopyUrl} WHERE id = ${id}`;
-    }
-    if (status) {
-      await sql`UPDATE orders SET "mockupStatus" = ${status} WHERE id = ${id}`;
-      if (status === 'Approved') {
-        await sql`UPDATE orders SET "hasWatermark" = false, "currentStage" = 'Approved' WHERE id = ${id}`;
-      } else if (status === 'Revision Requested') {
-        await sql`UPDATE orders SET "currentStage" = 'Design in Progress' WHERE id = ${id}`;
-      }
-    }
-    if (action === 'send_whatsapp') {
-      await sql`UPDATE orders SET "whatsappNotificationSent" = true, "mockupStatus" = 'Customer Approval Pending' WHERE id = ${id}`;
+    let nextMockupStatus: string | null = existingOrder.mockupStatus ?? null;
+    let nextHasWatermark: boolean = Boolean(existingOrder.hasWatermark);
+    let nextCurrentStage: string = existingOrder.currentStage;
+    let nextWhatsappSent: boolean = Boolean(existingOrder.whatsappNotificationSent);
+    const nextRevisionNote: string | null =
+      revisionNote !== undefined
+        ? (typeof revisionNote === 'string' ? revisionNote : String(revisionNote))
+        : (existingOrder.revisionNote ?? null);
+
+    if (auth.isStaff && action === 'send_whatsapp') {
+      nextWhatsappSent = true;
+      nextMockupStatus = status || 'Customer Approval Pending';
+    } else if (status) {
+      nextMockupStatus = status;
     }
 
-    const updated = await sql`SELECT * FROM orders WHERE id = ${id}`;
+    if (nextMockupStatus === 'Approved') {
+      nextHasWatermark = false;
+      nextCurrentStage = 'Mockup Approved';
+    } else if (nextMockupStatus === 'Revision Requested') {
+      nextCurrentStage = 'Design in Progress';
+    }
+
+    const updated = await sql`
+      UPDATE orders
+      SET "mockupUrl" = ${nextMockupUrl},
+          "softCopyUrl" = ${nextSoftCopyUrl},
+          "mockupStatus" = ${nextMockupStatus},
+          "revisionNote" = ${nextRevisionNote},
+          "hasWatermark" = ${nextHasWatermark},
+          "currentStage" = ${nextCurrentStage},
+          "whatsappNotificationSent" = ${nextWhatsappSent}
+      WHERE id = ${existingOrder.id}
+      RETURNING *
+    `;
+
     res.json({
       success: true,
-      message: action === 'send_whatsapp' ? 'Mockup sent via WhatsApp notification simulation' : 'Mockup updated successfully',
-      order: updated[0]
+      message:
+        action === 'send_whatsapp'
+          ? 'Mockup sent via WhatsApp notification simulation'
+          : 'Mockup updated successfully',
+      order: auth.isStaff ? formatOrderRow(updated[0]) : formatRedactedProofOrder(updated[0]),
     });
-  } catch (err) {
+  } catch (err: any) {
+    if (err instanceof ValidationError) {
+      res.status(err.statusCode).json({ success: false, message: err.message });
+      return;
+    }
     console.error('Error updating mockup:', err);
     res.status(500).json({ success: false, message: 'Server error' });
   }
@@ -239,7 +501,14 @@ export const updateOrderMockupController = async (req: Request, res: Response): 
 export const updateDispatchController = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const { pieceCountVerified, qualityPassed, shippingLabelGenerated, invoiceGenerated, shippingPartner, trackingNumber } = req.body;
+    const {
+      pieceCountVerified,
+      qualityPassed,
+      shippingLabelGenerated,
+      invoiceGenerated,
+      shippingPartner,
+      trackingNumber,
+    } = req.body;
 
     const orders = await sql`SELECT * FROM orders WHERE id = ${id}`;
     if (orders.length === 0) {
@@ -248,18 +517,18 @@ export const updateDispatchController = async (req: Request, res: Response): Pro
     }
 
     const order = orders[0];
-    const details = typeof order.dispatchDetails === 'string' ? JSON.parse(order.dispatchDetails) : (order.dispatchDetails || {});
+    const details = { ...parseJsonField<Record<string, any>>(order.dispatchDetails, {}) };
 
-    if (pieceCountVerified !== undefined) details.pieceCountVerified = pieceCountVerified;
-    if (qualityPassed !== undefined) details.qualityPassed = qualityPassed;
+    if (pieceCountVerified !== undefined) details.pieceCountVerified = Boolean(pieceCountVerified);
+    if (qualityPassed !== undefined) details.qualityPassed = Boolean(qualityPassed);
 
     if (shippingLabelGenerated) {
       details.shippingLabelGenerated = true;
       details.shippingPartner = shippingPartner || 'Delhivery';
-      details.trackingNumber = trackingNumber || `TRK-${Math.floor(1000000 + Math.random() * 9000000)}`;
+      details.trackingNumber = trackingNumber || `TRK-${crypto.randomInt(1000000, 10000000)}`;
 
-      if (order.totalAmount > 50000 && !details.ewayBillNumber) {
-        details.ewayBillNumber = `EWB-${new Date().getFullYear()}${Math.floor(1000000000 + Math.random() * 9000000000)}`;
+      if (Number(order.totalAmount) > 50000 && !details.ewayBillNumber) {
+        details.ewayBillNumber = `EWB-${new Date().getFullYear()}${crypto.randomInt(1000000000, 9999999999)}`;
       }
     }
 
@@ -267,17 +536,17 @@ export const updateDispatchController = async (req: Request, res: Response): Pro
       details.invoiceGenerated = true;
     }
 
-    await sql`
-      UPDATE orders 
+    const updated = await sql`
+      UPDATE orders
       SET "dispatchDetails" = ${JSON.stringify(details)}::jsonb
       WHERE id = ${id}
+      RETURNING *
     `;
 
-    const updated = await sql`SELECT * FROM orders WHERE id = ${id}`;
     res.json({
       success: true,
       message: 'Dispatch details updated successfully',
-      order: updated[0]
+      order: formatOrderRow(updated[0]),
     });
   } catch (err) {
     console.error('Error updating dispatch:', err);
@@ -287,15 +556,16 @@ export const updateDispatchController = async (req: Request, res: Response): Pro
 
 export const trackOrderController = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { orderId, emailOrPhone } = req.query;
-    if (!orderId) {
+    const { orderId, token, emailOrPhone } = req.query;
+    if (!orderId || typeof orderId !== 'string' || !orderId.trim()) {
       res.status(400).json({ success: false, message: 'Order ID is required' });
       return;
     }
 
+    const lookup = orderId.trim();
     const orders = await sql`
-      SELECT * FROM orders 
-      WHERE "orderId" = ${String(orderId)} OR id = ${String(orderId)}
+      SELECT * FROM orders
+      WHERE "orderId" = ${lookup} OR id = ${lookup}
       LIMIT 1
     `;
 
@@ -304,7 +574,23 @@ export const trackOrderController = async (req: Request, res: Response): Promise
       return;
     }
 
-    res.json({ success: true, order: orders[0] });
+    const order = orders[0];
+    const auth = isAuthorizedForOrderProof(req, order, token, emailOrPhone);
+
+    if (!auth.authorized) {
+      res.status(403).json({
+        success: false,
+        requiresVerification: true,
+        orderId: order.orderId,
+        message: 'Verify your order email or phone number to view this proof.',
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      order: formatRedactedProofOrder(order),
+    });
   } catch (err) {
     console.error('Error tracking order:', err);
     res.status(500).json({ success: false, message: 'Server error' });
@@ -313,96 +599,164 @@ export const trackOrderController = async (req: Request, res: Response): Promise
 
 export const createOrderController = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { customerName, email, phone, orgName, orgType, productName, category, totalPieces, totalAmount, notes, voiceNote, voiceNoteDuration } = req.body;
+    const {
+      customerName,
+      email,
+      phone,
+      orgName,
+      orgType,
+      productName,
+      category,
+      isUrgent,
+      deliveryAddress,
+      notes,
+      voiceNote,
+      voiceNoteDuration,
+      items: rawItems,
+    } = req.body;
 
-    const processedItems = await Promise.all((Array.isArray(req.body.items) ? req.body.items : []).map(async (item: any) => {
-      if (item.placements && typeof item.placements === 'object') {
-        for (const key of Object.keys(item.placements)) {
-          if (item.placements[key] && item.placements[key].previewUrl) {
-             item.placements[key].previewUrl = await processImageUpload(item.placements[key].previewUrl, 'mockups');
-          }
-        }
-      }
-      return item;
-    }));
-    const items = processedItems;
-    
-    // Process optional voice note recording
-    let finalVoiceNoteUrl: string | null = null;
-    if (voiceNote) {
-      try {
-        finalVoiceNoteUrl = await processVoiceNoteUpload(voiceNote, 'online');
-      } catch (voiceErr) {
-        console.error('Failed to upload voice note to storage:', voiceErr);
-        // Fallback to storing as data URI
-        finalVoiceNoteUrl = voiceNote;
-      }
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
+      res.status(400).json({ success: false, message: 'Order must include at least one item' });
+      return;
     }
 
-    const orderId = `TP-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    // Build authoritative product catalog map (fallback catalog overlaid with live DB products)
+    const productCatalogMap = new Map<string, { id: string; startingPrice: number; tiers?: unknown }>();
+    for (const p of productsDatabase) {
+      productCatalogMap.set(p.id, { id: p.id, startingPrice: p.startingPrice, tiers: p.tiers });
+    }
+    try {
+      const dbProducts = await sql`SELECT id, "startingPrice", tiers FROM products`;
+      for (const p of dbProducts) {
+        productCatalogMap.set(p.id, {
+          id: p.id,
+          startingPrice: Number(p.startingPrice || 0),
+          tiers: p.tiers,
+        });
+      }
+    } catch (catalogErr) {
+      console.warn('⚠️ Falling back to static catalog for order price lookup:', catalogErr);
+    }
+
+    // Validate quantities and calculate authoritative item prices
+    let computedTotalPieces = 0;
+    let subtotal = 0;
+    const pricedItems: any[] = [];
+
+    for (const rawItem of rawItems) {
+      const qty = Number(rawItem?.totalPieces ?? rawItem?.quantity ?? 0);
+      if (!Number.isFinite(qty) || qty <= 0 || !Number.isInteger(qty)) {
+        res.status(400).json({ success: false, message: 'Each order item must have a positive integer quantity' });
+        return;
+      }
+
+      const lookupId = rawItem?.productId || rawItem?.id;
+      const catalogProduct = lookupId ? productCatalogMap.get(String(lookupId)) : undefined;
+
+      let authoritativeUnitPrice = 0;
+      if (catalogProduct) {
+        authoritativeUnitPrice = resolveAuthoritativeUnitPrice(catalogProduct, qty);
+      }
+
+      if (authoritativeUnitPrice <= 0) {
+        const clientUnitPrice = Number(rawItem?.unitPrice);
+        if (!Number.isFinite(clientUnitPrice) || clientUnitPrice <= 0) {
+          res.status(400).json({
+            success: false,
+            message: `Valid positive unitPrice is required for item '${rawItem?.productName || lookupId || 'unknown'}'`,
+          });
+          return;
+        }
+        authoritativeUnitPrice = Math.round(clientUnitPrice);
+      }
+
+      const authoritativeLineTotal = Math.round(authoritativeUnitPrice * qty);
+      computedTotalPieces += qty;
+      subtotal += authoritativeLineTotal;
+
+      pricedItems.push({
+        ...rawItem,
+        productId: rawItem.productId ?? (catalogProduct ? catalogProduct.id : rawItem.id),
+        totalPieces: qty,
+        quantity: qty,
+        unitPrice: authoritativeUnitPrice,
+        totalPrice: authoritativeLineTotal,
+      });
+    }
+
+    const processedItems = await processOrderItemsAssets(pricedItems, 'online_item');
+
+    let finalVoiceNoteUrl: string | null = null;
+    if (voiceNote) {
+      finalVoiceNoteUrl = await processVoiceNoteUpload(voiceNote, 'online');
+    }
+
+    const urgentFlag = Boolean(isUrgent);
+    const urgentSurcharge = urgentFlag ? Math.round(subtotal * 0.2) : 0;
+    const authoritativeTotalAmount = subtotal + urgentSurcharge;
+
+    const orderId = `TP-${new Date().getFullYear()}-${crypto.randomInt(1000, 10000)}`;
     const dateStr = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
     const deliveryDate = new Date();
-    deliveryDate.setDate(deliveryDate.getDate() + 7);
+    deliveryDate.setDate(deliveryDate.getDate() + (urgentFlag ? 4 : 7));
     const deliveryStr = deliveryDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    const id = `ord_${Date.now()}`;
+    const id = `ord_${crypto.randomUUID()}`;
+    const approvalToken = crypto.randomBytes(24).toString('hex');
 
-    const newOrder = {
-      id,
-      orderId,
-      customerName: customerName || 'Online Customer',
-      email: email || 'customer@teepresso.com',
-      phone: phone || '',
-      orgName: orgName || 'Individual / Society',
-      orgType: orgType || 'Online Order',
-      productName: productName || 'Custom Group Order',
-      category: category || 'General',
-      totalPieces: Number(totalPieces || 1),
-      totalAmount: Number(totalAmount || 0),
-      orderDate: dateStr,
-      estimatedDelivery: deliveryStr,
-      currentStage: 'Order Placed',
-      isUrgent: false,
-      paymentStatus: 'Pending',
-      paymentDetails: null,
-      mockupUrl: 'https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&q=80&w=250',
-      mockupStatus: 'Pending Editing',
-      softCopyUrl: null,
-      hasWatermark: true,
-      whatsappNotificationSent: false,
-      dispatchDetails: JSON.stringify({
-        pieceCountVerified: false,
-        qualityPassed: false,
-        shippingLabelGenerated: false,
-        invoiceGenerated: false,
-        shippingPartner: '',
-        trackingNumber: '',
-      }),
-      notes: notes || 'Online Order',
-      items: JSON.stringify(Array.isArray(items) ? items : []),
-      voiceNoteUrl: finalVoiceNoteUrl,
-      voiceNoteDuration: voiceNoteDuration ? Number(voiceNoteDuration) : null,
+    const finalCustomerName =
+      typeof customerName === 'string' && customerName.trim()
+        ? customerName.trim()
+        : req.user?.name || 'Online Customer';
+    const finalEmail =
+      typeof email === 'string' && email.trim()
+        ? email.trim().toLowerCase()
+        : (req.user?.email || '').trim().toLowerCase();
+    const finalPhone =
+      typeof phone === 'string' && phone.trim()
+        ? phone.trim()
+        : req.user?.phone || '';
+
+    const dispatchDetailsObj = {
+      pieceCountVerified: false,
+      qualityPassed: false,
+      shippingLabelGenerated: false,
+      invoiceGenerated: false,
+      shippingPartner: '',
+      trackingNumber: '',
     };
 
-    await sql`
+    const inserted = await sql`
       INSERT INTO orders (
         id, "orderId", "customerName", email, phone, "orgName", "orgType",
         "productName", category, "totalPieces", "totalAmount", "orderDate",
         "estimatedDelivery", "currentStage", "isUrgent", "paymentStatus",
         "paymentDetails", "mockupUrl", "mockupStatus", "softCopyUrl",
-        "hasWatermark", "whatsappNotificationSent", "dispatchDetails", notes, items,
+        "hasWatermark", "whatsappNotificationSent", "dispatchDetails",
+        "deliveryAddress", "approvalToken", notes, items,
         "voiceNoteUrl", "voiceNoteDuration"
       ) VALUES (
-        ${newOrder.id}, ${newOrder.orderId}, ${newOrder.customerName}, ${newOrder.email}, ${newOrder.phone}, ${newOrder.orgName}, ${newOrder.orgType},
-        ${newOrder.productName}, ${newOrder.category}, ${newOrder.totalPieces}, ${newOrder.totalAmount}, ${newOrder.orderDate},
-        ${newOrder.estimatedDelivery}, ${newOrder.currentStage}, ${newOrder.isUrgent}, ${newOrder.paymentStatus},
-        ${newOrder.paymentDetails}, ${newOrder.mockupUrl}, ${newOrder.mockupStatus}, ${newOrder.softCopyUrl},
-        ${newOrder.hasWatermark}, ${newOrder.whatsappNotificationSent}, ${newOrder.dispatchDetails}::jsonb, ${newOrder.notes}, ${newOrder.items}::jsonb,
-        ${newOrder.voiceNoteUrl}, ${newOrder.voiceNoteDuration}
+        ${id}, ${orderId}, ${finalCustomerName}, ${finalEmail}, ${finalPhone},
+        ${orgName || 'Individual / Society'}, ${orgType || 'Online Order'},
+        ${productName || processedItems[0]?.productName || 'Custom Group Order'},
+        ${category || processedItems[0]?.category || 'General'},
+        ${computedTotalPieces}, ${authoritativeTotalAmount}, ${dateStr},
+        ${deliveryStr}, 'Order Placed', ${urgentFlag}, 'Pending',
+        ${null}, 'https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&q=80&w=250',
+        'Pending Editing', ${null}, true, false,
+        ${JSON.stringify(dispatchDetailsObj)}::jsonb,
+        ${deliveryAddress || null}, ${approvalToken}, ${notes || 'Online Order'},
+        ${JSON.stringify(processedItems)}::jsonb,
+        ${finalVoiceNoteUrl}, ${voiceNoteDuration ? Number(voiceNoteDuration) : null}
       )
+      RETURNING *
     `;
 
-    res.status(201).json({ success: true, order: newOrder });
-  } catch (err) {
+    res.status(201).json({ success: true, order: formatOrderRow(inserted[0]) });
+  } catch (err: any) {
+    if (err instanceof ValidationError) {
+      res.status(err.statusCode).json({ success: false, message: err.message });
+      return;
+    }
     console.error('Error creating order:', err);
     res.status(500).json({ success: false, message: 'Server error' });
   }
@@ -419,34 +773,34 @@ export const uploadVoiceNoteController = async (req: Request, res: Response): Pr
     res.json({
       success: true,
       voiceNoteUrl,
-      duration: duration ? Number(duration) : null
+      duration: duration ? Number(duration) : null,
     });
   } catch (err: any) {
+    if (err instanceof ValidationError) {
+      res.status(err.statusCode).json({ success: false, message: err.message });
+      return;
+    }
     console.error('Error in uploadVoiceNoteController:', err);
-    res.status(400).json({ success: false, message: err.message || 'Error processing audio upload' });
+    res.status(500).json({ success: false, message: err.message || 'Error processing audio upload' });
   }
 };
 
 export const updateOrderFullController = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const { currentStage, paymentStatus, notes, customerName, email, phone, isUrgent, mockupStatus } = req.body;
+    const {
+      currentStage,
+      paymentStatus,
+      notes,
+      customerName,
+      email,
+      phone,
+      isUrgent,
+      mockupStatus,
+      revisionNote,
+      deliveryAddress,
+    } = req.body;
     let items = req.body.items;
-
-
-    
-    if (items) {
-      items = await Promise.all((Array.isArray(items) ? items : []).map(async (item: any) => {
-        if (item.placements && typeof item.placements === 'object') {
-          for (const key of Object.keys(item.placements)) {
-            if (item.placements[key] && item.placements[key].previewUrl) {
-               item.placements[key].previewUrl = await processImageUpload(item.placements[key].previewUrl, 'mockups');
-            }
-          }
-        }
-        return item;
-      }));
-    }
 
     const existing = await sql`SELECT * FROM orders WHERE id = ${id}`;
     if (existing.length === 0) {
@@ -454,23 +808,60 @@ export const updateOrderFullController = async (req: Request, res: Response): Pr
       return;
     }
 
-    await sql`
+    const existingOrder = existing[0];
+
+    if (items !== undefined) {
+      const rawItems = Array.isArray(items) ? items : [];
+      items = await processOrderItemsAssets(rawItems, 'order_edit');
+    }
+
+    let nextStage: string = currentStage ?? existingOrder.currentStage;
+    let nextMockupStatus: string | null = mockupStatus ?? existingOrder.mockupStatus ?? null;
+    let nextHasWatermark: boolean =
+      req.body.hasWatermark !== undefined ? Boolean(req.body.hasWatermark) : Boolean(existingOrder.hasWatermark);
+
+    if (mockupStatus === 'Approved' || currentStage === 'Mockup Approved') {
+      nextHasWatermark = false;
+      if (mockupStatus === 'Approved' && !currentStage) {
+        if (!['In Transit', 'Delivered'].includes(existingOrder.currentStage)) {
+          nextStage = 'Mockup Approved';
+        }
+      }
+      if (currentStage === 'Mockup Approved' && !mockupStatus) {
+        nextMockupStatus = 'Approved';
+      }
+    }
+
+    const cleanEmail = email !== undefined ? (email ? String(email).trim().toLowerCase() : null) : existingOrder.email;
+
+    const updated = await sql`
       UPDATE orders
-      SET "currentStage" = COALESCE(${currentStage}, "currentStage"),
+      SET "currentStage" = ${nextStage},
           "paymentStatus" = COALESCE(${paymentStatus}, "paymentStatus"),
           notes = COALESCE(${notes}, notes),
           "customerName" = COALESCE(${customerName}, "customerName"),
-          email = COALESCE(${email}, email),
+          email = ${cleanEmail},
           phone = COALESCE(${phone}, phone),
           "isUrgent" = COALESCE(${isUrgent}, "isUrgent"),
-          "mockupStatus" = COALESCE(${mockupStatus}, "mockupStatus"),
-          items = COALESCE(${items ? JSON.stringify(items) : null}::jsonb, items)
+          "mockupStatus" = ${nextMockupStatus},
+          "hasWatermark" = ${nextHasWatermark},
+          "revisionNote" = COALESCE(${revisionNote}, "revisionNote"),
+          "deliveryAddress" = COALESCE(${deliveryAddress}, "deliveryAddress"),
+          items = COALESCE(${items !== undefined ? JSON.stringify(items) : null}::jsonb, items)
       WHERE id = ${id}
+      RETURNING *
     `;
 
-    const updated = await sql`SELECT * FROM orders WHERE id = ${id}`;
-    res.json({ success: true, message: 'Order updated successfully', order: updated[0] });
-  } catch (err) {
+    res.json({
+      success: true,
+      message: 'Order updated successfully',
+      order: formatOrderRow(updated[0]),
+    });
+  } catch (err: any) {
+    if (err instanceof ValidationError) {
+      res.status(err.statusCode).json({ success: false, message: err.message });
+      return;
+    }
     console.error('Error updating order:', err);
     res.status(500).json({ success: false, message: 'Server error updating order' });
   }

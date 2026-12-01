@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, Check } from 'lucide-react';
 import styles from './CombosSection.module.css';
 import { API_BASE_URL } from '@/common/config/api';
+import { useStorefront } from '@/common/context/StorefrontContext';
 
 interface EnrichedProduct {
   id: string;
@@ -121,27 +122,45 @@ const FALLBACK_COMBOS: DynamicCombo[] = [
 ];
 
 export function CombosSection() {
+  const { contactPhone } = useStorefront();
   const [combos, setCombos] = useState<DynamicCombo[]>(FALLBACK_COMBOS);
+  const [catalogProducts, setCatalogProducts] = useState<EnrichedProduct[]>([]);
   const [selectedComboId, setSelectedComboId] = useState<string>('combo-2');
   const [selectedSize, setSelectedSize] = useState<string>('Mixed Sizes (S–XXL)');
 
-  // Fetch active dynamic combos from backend API
+  // Fetch active dynamic combos and products from backend API
   useEffect(() => {
     let isMounted = true;
 
-    const fetchActiveCombos = async () => {
+    const fetchActiveCombosAndProducts = async () => {
       try {
-        const res = await fetch(`${API_BASE_URL}/combos`);
-        const contentType = res.headers.get('content-type') || '';
-        if (res.ok && contentType.includes('application/json')) {
-          const data = await res.json();
-          if (isMounted && data.success && Array.isArray(data.combos) && data.combos.length > 0) {
-            setCombos(data.combos);
-            const hasSelected = data.combos.some((c: DynamicCombo) => c.id === selectedComboId);
-            if (!hasSelected) {
-              const popular = data.combos.find((c: DynamicCombo) => c.isPopular) || data.combos[0];
-              if (popular) setSelectedComboId(popular.id);
+        const [combosRes, productsRes] = await Promise.all([
+          fetch(`${API_BASE_URL}/combos`).catch(() => null),
+          fetch(`${API_BASE_URL}/products`).catch(() => null),
+        ]);
+
+        if (!isMounted) return;
+
+        if (combosRes) {
+          const contentType = combosRes.headers.get('content-type') || '';
+          if (combosRes.ok && contentType.includes('application/json')) {
+            const data = await combosRes.json();
+            if (isMounted && data.success && Array.isArray(data.combos) && data.combos.length > 0) {
+              setCombos(data.combos);
+              setSelectedComboId(prevId => {
+                const hasSelected = data.combos.some((c: DynamicCombo) => c.id === prevId);
+                if (hasSelected) return prevId;
+                const popular = data.combos.find((c: DynamicCombo) => c.isPopular) || data.combos[0];
+                return popular ? popular.id : prevId;
+              });
             }
+          }
+        }
+
+        if (productsRes && productsRes.ok) {
+          const pData = await productsRes.json().catch(() => null);
+          if (isMounted && pData?.success && Array.isArray(pData.products)) {
+            setCatalogProducts(pData.products);
           }
         }
       } catch (err) {
@@ -149,12 +168,34 @@ export function CombosSection() {
       }
     };
 
-    fetchActiveCombos();
+    fetchActiveCombosAndProducts();
 
     return () => {
       isMounted = false;
     };
   }, []);
+
+  // Resolve a valid T-shirt product ID dynamically for the 4XL/5XL customize button
+  const rareTeeProductId = useMemo(() => {
+    const comboProducts: EnrichedProduct[] = combos.flatMap(c =>
+      (c.items || []).map(it => it.product || {
+        id: it.productId,
+        name: '',
+        category: '',
+        image: '',
+        startingPrice: 0,
+      })
+    );
+    const candidates = [...catalogProducts, ...comboProducts];
+    if (candidates.some(p => p.id === 'prod_tee_001')) return 'prod_tee_001';
+    if (candidates.some(p => p.id === 'tshirt-roundneck')) return 'tshirt-roundneck';
+    const teeMatch = candidates.find(
+      p => (p.category || '').toLowerCase() === 't-shirts' ||
+           (p.name || '').toLowerCase().includes('round neck') ||
+           (p.name || '').toLowerCase().includes('t-shirt')
+    );
+    return teeMatch?.id || 'tshirt-roundneck';
+  }, [catalogProducts, combos]);
 
   // Selected combo
   const navigate = useNavigate();
@@ -198,7 +239,7 @@ export function CombosSection() {
 
   // WhatsApp CTA link
   const getWaUrl = () => {
-    const phone = '919390771123';
+    const phone = (contactPhone || '919390771123').replace(/\D/g, '') || '919390771123';
     const savingsNote = hasGenuineDiscount ? ` (Save ₹${currentSavings.toLocaleString('en-IN')})` : '';
     const message = `Hi Teepresso! I want to get the ${selectedCombo.name} deal for ₹${currentComboPrice.toLocaleString('en-IN')}${savingsNote}.\n` +
       `• Size Preference: ${selectedSize}\n\n` +
@@ -209,7 +250,7 @@ export function CombosSection() {
   return (
     <section className={styles.section} id="combos">
       <div className="container">
-        
+
         {/* Balanced Section Header */}
         <div className={styles.header}>
           <span className={styles.label}>CURATED BUNDLES</span>
@@ -251,10 +292,10 @@ export function CombosSection() {
         <div className={styles.combosWithRareGrid}>
           <div className={styles.spotlightCard}>
           <div className={styles.contentGrid}>
-            
+
             {/* Left: Offer, Concise Description, Perks, Sizes, Price & CTA */}
             <div className={styles.detailsPane}>
-              
+
               <div className={styles.titleRow}>
                 <h3 className={styles.comboHeadline}>
                   {selectedCombo.name}
@@ -407,7 +448,7 @@ export function CombosSection() {
 
             <button
               type="button"
-              onClick={() => navigate('/product/prod_tee_001')}
+              onClick={() => navigate(`/product/${rareTeeProductId}`)}
               className={styles.rareCtaBtn}
             >
               <span>Customize {rareSize}</span>

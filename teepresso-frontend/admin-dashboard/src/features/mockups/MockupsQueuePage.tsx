@@ -3,7 +3,7 @@ import { RefreshCw, CheckCircle2, AlertCircle, UploadCloud, Save, Image as Image
 import JSZip from 'jszip';
 import { saveAs } from 'file-saver';
 import styles from './MockupsQueuePage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 interface OrderItem {
   name: string;
@@ -31,10 +31,11 @@ export function MockupsQueuePage() {
 
   const fetchOrders = async () => {
     setLoading(true);
+    setError(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/orders`);
+      const res = await adminFetch(`${API_BASE_URL}/orders`);
       const data = await res.json();
-      if (data.success && Array.isArray(data.orders)) {
+      if (res.ok && data.success && Array.isArray(data.orders)) {
         // Filter orders that have mockup pending
         const filtered = data.orders.filter((o: Order) => {
           if (o.mockupStatus === 'Approved' || o.currentStage === 'Delivered') return false;
@@ -50,6 +51,8 @@ export function MockupsQueuePage() {
           });
         });
         setOrders(filtered);
+      } else {
+        setError(data?.message || 'Failed to fetch orders');
       }
     } catch (err) {
       setError('Failed to fetch orders');
@@ -87,10 +90,12 @@ export function MockupsQueuePage() {
               if (url.startsWith('data:')) {
                 // Base64
                 const res = await fetch(url);
+                if (!res.ok) continue;
                 blob = await res.blob();
               } else {
                 // Remote URL
                 const res = await fetch(url);
+                if (!res.ok) continue;
                 blob = await res.blob();
               }
               const ext = blob.type.split('/')[1] || 'png';
@@ -113,17 +118,26 @@ export function MockupsQueuePage() {
   };
 
   const handleVerify = async (order: Order) => {
+    setError(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/orders/${order.id}`, {
+      const res = await adminFetch(`${API_BASE_URL}/orders/${order.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mockupStatus: 'Approved', currentStage: 'Mockup Approved' })
       });
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success !== false) {
         fetchOrders();
+      } else {
+        const msg = data?.message || `Failed to approve mockup (HTTP ${res.status})`;
+        setError(msg);
+        alert(msg);
       }
     } catch (err) {
       console.error(err);
+      const msg = 'Network error while verifying mockup';
+      setError(msg);
+      alert(msg);
     }
   };
 
@@ -132,19 +146,21 @@ export function MockupsQueuePage() {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    setError(null);
     setUploadingItem({ orderId: order.id, itemIdx, placementKey });
 
     const reader = new FileReader();
     reader.onloadend = async () => {
       const base64 = reader.result as string;
-      
-      // We need to parse items, update the specific placement, and save
-      let itemsArr: any[] = [];
+
+      // Deep-clone items before mutating placements so React state isn't mutated in place
+      let rawItems: any[] = [];
       if (typeof order.items === 'string') {
-        try { itemsArr = JSON.parse(order.items); } catch(e) {}
+        try { rawItems = JSON.parse(order.items); } catch(e) {}
       } else if (Array.isArray(order.items)) {
-        itemsArr = [...order.items];
+        rawItems = order.items;
       }
+      const itemsArr: any[] = JSON.parse(JSON.stringify(rawItems));
 
       if (itemsArr[itemIdx] && itemsArr[itemIdx].placements && itemsArr[itemIdx].placements[placementKey]) {
         itemsArr[itemIdx].placements[placementKey].previewUrl = base64;
@@ -156,14 +172,24 @@ export function MockupsQueuePage() {
       }
 
       try {
-        await fetch(`${API_BASE_URL}/orders/${order.id}`, {
+        const res = await adminFetch(`${API_BASE_URL}/orders/${order.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ items: itemsArr }) // Note: our backend API might not process base64 to GCS on PUT /orders/:id out of the box, we may need to fix that or let it stay base64
+          body: JSON.stringify({ items: itemsArr })
         });
-        fetchOrders();
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success !== false) {
+          fetchOrders();
+        } else {
+          const msg = data?.message || `Failed to replace artwork (HTTP ${res.status})`;
+          setError(msg);
+          alert(msg);
+        }
       } catch (err) {
         console.error(err);
+        const msg = 'Network error while replacing artwork';
+        setError(msg);
+        alert(msg);
       } finally {
         setUploadingItem(null);
       }
@@ -218,10 +244,11 @@ export function MockupsQueuePage() {
                 </div>
                 
                 <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                  {items.filter(item => {
-                    if (!item.placements) return false;
-                    return Object.values(item.placements).some((p: any) => p && p.previewUrl);
-                  }).map((item, idx) => (
+                  {items.map((item, idx) => {
+                    if (!item.placements || !Object.values(item.placements).some((p: any) => p && p.previewUrl)) {
+                      return null;
+                    }
+                    return (
                     <div key={idx} style={{ border: '1px dashed var(--color-border)', borderRadius: '8px', padding: '12px' }}>
                       <h4 style={{ margin: '0 0 12px 0', fontSize: '14px', color: 'var(--color-text-title)' }}>{item.name || item.productName}</h4>
                       
@@ -249,7 +276,8 @@ export function MockupsQueuePage() {
                         <div style={{ fontSize: '12px', color: 'var(--color-text-muted)' }}>No artwork uploaded by client.</div>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             );
