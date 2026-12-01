@@ -10,10 +10,11 @@ import {
   Search, RotateCcw, RotateCw, ZoomIn, ZoomOut,
   Sparkles, Gem, Feather, Shirt, Mic, HelpCircle, ChevronDown,
   ShoppingBag, Heart, Check, Plus, Minus, Info, Truck, Printer, Zap, RefreshCw,
-  Pencil, Scan, Square, Play, Pause, Trash2
+  Pencil, Scan, Square, Play, Pause, Trash2, Eraser
 } from 'lucide-react';
 import { API_BASE_URL } from '@/common/config/api';
 import { PRODUCTS_CATALOG } from './data/productsData';
+import { renderTextToPngDataUrl, removeImageBackgroundClientSide } from './utils/artworkTools';
 
 /* ---- Types ---- */
 interface ColorSnippet { id: string; name: string; hex: string; }
@@ -81,6 +82,7 @@ interface UploadedItem {
   id: string;
   name: string;
   previewUrl: string;
+  originalPreviewUrl?: string;
   file: File | null;
 }
 
@@ -208,6 +210,15 @@ export function ProductPage() {
   /* — Uploads & Artwork State — */
   const [uploadedDesigns, setUploadedDesigns] = useState<UploadedItem[]>(INITIAL_DESIGNS);
   const [activeDesignId, setActiveDesignId] = useState<string>('sample-wave');
+
+  /* — Editable Text Tool & Background Removal State — */
+  const [textPanelOpen, setTextPanelOpen] = useState(false);
+  const [textValue, setTextValue] = useState('');
+  const [textFont, setTextFont] = useState('Inter, system-ui, sans-serif');
+  const [textSize, setTextSize] = useState(56);
+  const [textColor, setTextColor] = useState('#1F1D1C');
+  const [isRemovingBg, setIsRemovingBg] = useState(false);
+  const [bgRemovalError, setBgRemovalError] = useState<string | null>(null);
   const [selectedPlacement, setSelectedPlacement] = useState<Placement>('centre_chest');
 
   const [artwork, setArtwork] = useState<ArtworkData>(createEmptyArtwork);
@@ -483,6 +494,123 @@ export function ProductPage() {
   const activePlacementData = artwork.placements[selectedPlacement];
   const activeRegion = PLACEMENT_REGIONS[selectedPlacement];
 
+  useEffect(() => {
+    setBgRemovalError(null);
+    if (activePlacementData?.textMeta) {
+      setTextValue(activePlacementData.textMeta.text);
+      setTextFont(activePlacementData.textMeta.fontFamily);
+      setTextSize(activePlacementData.textMeta.fontSize);
+      setTextColor(activePlacementData.textMeta.color);
+    }
+  }, [selectedPlacement, activePlacementData?.textMeta]);
+
+  const handleApplyText = () => {
+    const trimmed = textValue.trim();
+    if (!trimmed) return;
+    const dataUrl = renderTextToPngDataUrl({
+      text: textValue,
+      fontFamily: textFont,
+      fontSize: textSize,
+      color: textColor,
+    });
+    const textMeta = {
+      text: textValue,
+      fontFamily: textFont,
+      fontSize: textSize,
+      color: textColor,
+    };
+
+    setArtwork(prev => {
+      const existing = prev.placements[selectedPlacement];
+      return {
+        ...prev,
+        file: null,
+        previewUrl: dataUrl,
+        mode: 'has_design',
+        placements: {
+          ...prev.placements,
+          [selectedPlacement]: {
+            placementId: selectedPlacement,
+            file: null,
+            previewUrl: dataUrl,
+            kind: 'text',
+            textMeta,
+            x: existing?.x ?? 0,
+            y: existing?.y ?? 0,
+            scale: existing?.scale ?? 1,
+            rotation: existing?.rotation ?? 0,
+          },
+        },
+      };
+    });
+  };
+
+  const handleRemoveBackground = async () => {
+    if (!activePlacementData?.previewUrl || activePlacementData.kind === 'text') return;
+    setBgRemovalError(null);
+    setIsRemovingBg(true);
+    try {
+      const sourceUrl = activePlacementData.originalPreviewUrl || activePlacementData.previewUrl;
+      const cleanedUrl = await removeImageBackgroundClientSide(sourceUrl);
+      setArtwork(prev => {
+        const cur = prev.placements[selectedPlacement];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          previewUrl: cleanedUrl,
+          placements: {
+            ...prev.placements,
+            [selectedPlacement]: {
+              ...cur,
+              originalPreviewUrl: cur.originalPreviewUrl || cur.previewUrl,
+              previewUrl: cleanedUrl,
+              kind: 'image',
+            },
+          },
+        };
+      });
+      setUploadedDesigns(prev =>
+        prev.map(d =>
+          d.id === activeDesignId
+            ? { ...d, originalPreviewUrl: d.originalPreviewUrl || d.previewUrl, previewUrl: cleanedUrl }
+            : d
+        )
+      );
+    } catch (err: any) {
+      setBgRemovalError(err?.message || 'Could not remove background from this image.');
+    } finally {
+      setIsRemovingBg(false);
+    }
+  };
+
+  const handleResetBackground = () => {
+    const orig = activePlacementData?.originalPreviewUrl;
+    if (!orig) return;
+    setBgRemovalError(null);
+    setArtwork(prev => {
+      const cur = prev.placements[selectedPlacement];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        previewUrl: orig,
+        placements: {
+          ...prev.placements,
+          [selectedPlacement]: {
+            ...cur,
+            previewUrl: orig,
+          },
+        },
+      };
+    });
+    setUploadedDesigns(prev =>
+      prev.map(d =>
+        d.id === activeDesignId && d.originalPreviewUrl
+          ? { ...d, previewUrl: d.originalPreviewUrl }
+          : d
+      )
+    );
+  };
+
   /* ---- View and Placement Selection Sync ---- */
   const handleSelectView = useCallback((viewKey: GarmentView) => {
     setActiveView(viewKey);
@@ -689,6 +817,7 @@ export function ProductPage() {
           id: `design-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
           name: file.name,
           previewUrl,
+          originalPreviewUrl: previewUrl,
           file
         };
 
@@ -706,6 +835,8 @@ export function ProductPage() {
               placementId: selectedPlacement,
               file,
               previewUrl,
+              originalPreviewUrl: previewUrl,
+              kind: 'image',
               x: 0,
               y: 0,
               scale: 1,
@@ -736,6 +867,8 @@ export function ProductPage() {
             placementId: selectedPlacement,
             file: design.file,
             previewUrl: design.previewUrl,
+            originalPreviewUrl: design.originalPreviewUrl || design.previewUrl,
+            kind: 'image',
             x: existing?.x ?? 0,
             y: existing?.y ?? 0,
             scale: existing?.scale ?? 1,
@@ -1498,6 +1631,137 @@ export function ProductPage() {
             <span>Upload</span>
           </button>
 
+          {/* Add / Edit Text Toggle Button */}
+          <button
+            type="button"
+            className={styles.addMoreBtn}
+            style={{
+              marginTop: '8px',
+              background: textPanelOpen ? 'rgba(72, 39, 25, 0.08)' : undefined,
+              borderColor: textPanelOpen ? 'var(--tp-accent, #482719)' : undefined,
+            }}
+            onClick={() => setTextPanelOpen(prev => !prev)}
+            aria-label="Add or edit text on mockup"
+          >
+            <Type size={15} />
+            <span>{activePlacementData?.kind === 'text' ? 'Edit Text' : 'Add Text'}</span>
+          </button>
+
+          {textPanelOpen && (
+            <div
+              style={{
+                marginTop: '8px',
+                padding: '10px',
+                borderRadius: '10px',
+                border: '1px solid #E2DDD5',
+                background: '#FAF8F5',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              <textarea
+                rows={2}
+                value={textValue}
+                onChange={e => setTextValue(e.target.value)}
+                placeholder="e.g. 9876543210 or Team Name"
+                aria-label="Mockup text input"
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  padding: '6px 8px',
+                  borderRadius: '6px',
+                  border: '1px solid #D5CEC4',
+                  fontSize: '12px',
+                  resize: 'vertical',
+                  fontFamily: 'inherit',
+                }}
+              />
+
+              <select
+                value={textFont}
+                onChange={e => setTextFont(e.target.value)}
+                aria-label="Text font family"
+                style={{
+                  width: '100%',
+                  padding: '5px 6px',
+                  borderRadius: '6px',
+                  border: '1px solid #D5CEC4',
+                  fontSize: '11px',
+                  background: '#FFFFFF',
+                }}
+              >
+                <option value="Inter, system-ui, sans-serif">Modern Sans (Inter)</option>
+                <option value="Georgia, serif">Classic Serif (Georgia)</option>
+                <option value="'Courier New', monospace">Monospace (Courier)</option>
+                <option value="Impact, 'Arial Black', sans-serif">Bold Display (Impact)</option>
+                <option value="'Trebuchet MS', sans-serif">Clean Rounded (Trebuchet)</option>
+              </select>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span style={{ fontSize: '11px', color: '#5A524C', minWidth: '34px' }}>Size</span>
+                <input
+                  type="range"
+                  min={24}
+                  max={120}
+                  value={textSize}
+                  onChange={e => setTextSize(Number(e.target.value))}
+                  aria-label="Text font size"
+                  style={{ flex: 1 }}
+                />
+                <span style={{ fontSize: '11px', fontWeight: 600, minWidth: '28px', textAlign: 'right' }}>{textSize}</span>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                  {['#1F1D1C', '#FFFFFF', '#C0392B', '#1B2A4A', '#D4AF37'].map(hex => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => setTextColor(hex)}
+                      aria-label={`Text color ${hex}`}
+                      style={{
+                        width: '16px',
+                        height: '16px',
+                        borderRadius: '50%',
+                        background: hex,
+                        border: textColor.toUpperCase() === hex ? '2px solid #482719' : '1px solid #C8C0B6',
+                        cursor: 'pointer',
+                        padding: 0,
+                      }}
+                    />
+                  ))}
+                </div>
+                <input
+                  type="color"
+                  value={textColor}
+                  onChange={e => setTextColor(e.target.value)}
+                  aria-label="Custom text color"
+                  style={{ width: '24px', height: '20px', border: 'none', background: 'transparent', padding: 0, cursor: 'pointer' }}
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleApplyText}
+                disabled={!textValue.trim()}
+                style={{
+                  width: '100%',
+                  padding: '7px 10px',
+                  borderRadius: '6px',
+                  border: 'none',
+                  background: textValue.trim() ? '#482719' : '#CFC8BE',
+                  color: '#FFFFFF',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: textValue.trim() ? 'pointer' : 'not-allowed',
+                }}
+              >
+                {activePlacementData?.kind === 'text' ? 'Update Text on Garment' : `Place on ${activeRegion.label}`}
+              </button>
+            </div>
+          )}
+
           <div className={styles.sidebarDivider} />
 
           {/* My Designs Section */}
@@ -1567,6 +1831,43 @@ export function ProductPage() {
                     <Plus size={11} />
                   </button>
                 </div>
+              </div>
+            )}
+
+            {/* Background Removal Controls (for uploaded/selected image artworks) */}
+            {activePlacementData?.previewUrl && activePlacementData.kind !== 'text' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '6px' }}>
+                <button
+                  type="button"
+                  className={styles.addMoreBtn}
+                  onClick={handleRemoveBackground}
+                  disabled={isRemovingBg}
+                  title="Remove solid/white background from uploaded artwork"
+                  aria-label="Remove background from artwork"
+                >
+                  <Eraser size={13} />
+                  <span>{isRemovingBg ? 'Removing BG...' : 'Remove Background'}</span>
+                </button>
+
+                {activePlacementData.originalPreviewUrl &&
+                  activePlacementData.originalPreviewUrl !== activePlacementData.previewUrl && (
+                  <button
+                    type="button"
+                    className={styles.addMoreBtn}
+                    onClick={handleResetBackground}
+                    title="Restore original uploaded image"
+                    aria-label="Reset background to original"
+                  >
+                    <RotateCcw size={13} />
+                    <span>Reset Original</span>
+                  </button>
+                )}
+
+                {bgRemovalError && (
+                  <div style={{ fontSize: '11px', color: '#B91C1C', lineHeight: 1.3 }}>
+                    {bgRemovalError}
+                  </div>
+                )}
               </div>
             )}
 

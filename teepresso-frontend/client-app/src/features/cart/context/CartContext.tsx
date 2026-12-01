@@ -13,10 +13,20 @@ export interface ColorVariant {
   quantity?: number; // Used if requiresSizes is false
 }
 
+export interface PlacementTextMeta {
+  text: string;
+  fontFamily: string;
+  fontSize: number;
+  color: string;
+}
+
 export interface PlacementArtworkData {
   placementId: string;
   file: File | null;
   previewUrl: string;
+  originalPreviewUrl?: string;
+  kind?: 'image' | 'text';
+  textMeta?: PlacementTextMeta;
   x: number;
   y: number;
   scale: number;

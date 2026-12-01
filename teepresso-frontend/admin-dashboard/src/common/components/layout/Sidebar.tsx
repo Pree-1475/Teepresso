@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Search,
   LayoutDashboard,
@@ -18,7 +18,8 @@ import {
   Layers,
   Shield,
   Sliders,
-  Warehouse
+  Warehouse,
+  Plus
 } from 'lucide-react';
 import styles from './Sidebar.module.css';
 import { getStoredAdminUser } from '@/common/config/api';
@@ -29,6 +30,7 @@ interface SidebarProps {
 
 export function Sidebar({ onLogout }: SidebarProps) {
   const location = useLocation();
+  const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [submenuOpen, setSubmenuOpen] = useState(false);
@@ -188,8 +190,40 @@ export function Sidebar({ onLogout }: SidebarProps) {
           })}
         </nav>
 
-        {/* Bottom User Profile */}
+        {/* Bottom Quick Action + User Profile */}
         <div className={styles.bottomSection} style={{ position: 'relative' }}>
+          <div style={{ padding: collapsed ? '8px 10px' : '8px 16px' }}>
+            <button
+              type="button"
+              onClick={() => {
+                setSubmenuOpen(false);
+                setSnippetsMenuOpen(false);
+                navigate(`/offline-orders?new=${Date.now()}`);
+              }}
+              title="Create offline order"
+              aria-label="Create offline order"
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: collapsed ? 'center' : 'flex-start',
+                gap: '8px',
+                padding: collapsed ? '8px' : '8px 12px',
+                borderRadius: '8px',
+                border: '1px solid rgba(255, 255, 255, 0.14)',
+                background: 'rgba(140, 91, 69, 0.22)',
+                color: '#ffffff',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                transition: 'background-color 0.15s ease',
+              }}
+            >
+              <Plus size={15} />
+              {!collapsed && <span>New Offline Order</span>}
+            </button>
+          </div>
+
           {/* Floating Logout Popover */}
           {popoverOpen && (
             <div className={styles.profilePopover}>

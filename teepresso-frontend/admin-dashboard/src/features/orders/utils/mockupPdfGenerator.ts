@@ -329,14 +329,13 @@ export async function generateOrderMockupPdf(meta: PdfOrderMeta): Promise<void> 
 
   const sizeDisplay = formatSizesSummary(meta.sizes, meta.size);
   const colorDisplay = meta.color || meta.colorHex || 'White';
-  const amountStr = meta.totalAmount != null ? `Rs. ${Number(meta.totalAmount).toLocaleString('en-IN')}` : '-';
 
   doc.setTextColor(40, 30, 25);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.2);
   doc.text(`Product: ${meta.productName}`, rightX, 34.5, { maxWidth: 85 });
   doc.text(`Color: ${colorDisplay}   |   Qty: ${meta.totalPieces || 1} pcs`, rightX, 39, { maxWidth: 85 });
-  doc.text(`Amount: ${amountStr}   |   Payment: ${meta.paymentStatus || 'Pending'}`, rightX, 43.5, { maxWidth: 85 });
+  doc.text(`Payment: ${meta.paymentStatus || 'Pending'}`, rightX, 43.5, { maxWidth: 85 });
   doc.text(`Sizes: ${sizeDisplay}`, rightX, 48, { maxWidth: 85 });
 
   // Render all 4 views in parallel

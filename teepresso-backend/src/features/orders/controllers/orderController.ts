@@ -189,6 +189,8 @@ export const createOfflineOrderController = async (req: Request, res: Response):
       totalPieces,
       totalAmount,
       paymentStatus,
+      paidAmount,
+      paymentMethod,
       isUrgent,
       deliveryAddress,
       notes,
@@ -196,6 +198,39 @@ export const createOfflineOrderController = async (req: Request, res: Response):
 
     const rawItems = Array.isArray(req.body.items) ? req.body.items : [];
     const items = await processOrderItemsAssets(rawItems, 'offline_item');
+
+    const roundedTotal = Math.max(0, Math.round(Number(totalAmount || 0)));
+    const rawPaid = paidAmount != null
+      ? Number(paidAmount)
+      : (paymentStatus === 'Paid' ? roundedTotal : 0);
+    const received = Number.isFinite(rawPaid)
+      ? Math.max(0, Math.min(roundedTotal, Math.round(rawPaid)))
+      : 0;
+    const balance = Math.max(0, roundedTotal - received);
+    const resolvedPaymentStatus =
+      received >= roundedTotal && roundedTotal > 0
+        ? 'Paid'
+        : received > 0
+          ? 'Partially Paid'
+          : (paymentStatus === 'Paid' ? 'Paid' : 'Pending');
+
+    const paymentDetailsObj = {
+      method: typeof paymentMethod === 'string' && paymentMethod.trim()
+        ? paymentMethod.trim()
+        : (received > 0 ? 'POS' : 'Pending'),
+      paidAmount: received,
+      balanceAmount: balance,
+      totalAmount: roundedTotal,
+      transactions: received > 0
+        ? [{
+            id: `TXN-${crypto.randomInt(100000000, 1000000000)}`,
+            amount: received,
+            method: typeof paymentMethod === 'string' && paymentMethod.trim() ? paymentMethod.trim() : 'POS',
+            type: received >= roundedTotal ? 'full' : 'advance',
+            date: new Date().toISOString(),
+          }]
+        : [],
+    };
 
     const orderId = `TP-${new Date().getFullYear()}-OFFLINE-${crypto.randomInt(1000, 10000)}`;
     const dateStr = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
@@ -227,9 +262,9 @@ export const createOfflineOrderController = async (req: Request, res: Response):
         ${typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : 'offline-customer@teepresso.com'},
         ${phone || ''}, ${orgName || 'Offline Customer Walkin'}, 'Offline',
         ${productName || 'Custom Apparel'}, ${category || 'General'},
-        ${Number(totalPieces || 1)}, ${Math.round(Number(totalAmount || 0))}, ${dateStr},
-        ${deliveryStr}, 'Order Placed', ${Boolean(isUrgent)}, ${paymentStatus || 'Pending'},
-        ${null}, 'https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&q=80&w=250',
+        ${Number(totalPieces || 1)}, ${roundedTotal}, ${dateStr},
+        ${deliveryStr}, 'Order Placed', ${Boolean(isUrgent)}, ${resolvedPaymentStatus},
+        ${JSON.stringify(paymentDetailsObj)}::jsonb, 'https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&q=80&w=250',
         'Pending Editing', ${null}, true, false,
         ${JSON.stringify(dispatchDetailsObj)}::jsonb,
         ${deliveryAddress || null}, ${approvalToken}, ${notes || 'Offline Order'},
@@ -277,14 +312,19 @@ export const collectQRPaymentController = async (req: Request, res: Response): P
       }
     }
 
-    const upiPayload = `upi://pay?pa=${encodeURIComponent(upiVpa)}&pn=${encodeURIComponent(payeeName)}&am=${order.totalAmount}&cu=INR&tn=Order_${order.orderId}`;
+    const existingDetails = parseJsonField<Record<string, any> | null>(order.paymentDetails, null);
+    const total = Math.max(0, Math.round(Number(order.totalAmount || 0)));
+    const paidSoFar = Math.max(0, Math.round(Number(existingDetails?.paidAmount ?? (order.paymentStatus === 'Paid' ? total : 0))));
+    const amountDue = Math.max(0, total - paidSoFar) || total;
+
+    const upiPayload = `upi://pay?pa=${encodeURIComponent(upiVpa)}&pn=${encodeURIComponent(payeeName)}&am=${amountDue}&cu=INR&tn=Order_${order.orderId}`;
     const qrImage = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(upiPayload)}`;
 
     res.json({
       success: true,
       upiLink: upiPayload,
       qrUrl: qrImage,
-      amount: order.totalAmount,
+      amount: amountDue,
       orderId: order.orderId,
       vpa: upiVpa,
     });
@@ -297,27 +337,69 @@ export const collectQRPaymentController = async (req: Request, res: Response): P
 export const confirmOfflinePaymentController = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const paymentDetails = JSON.stringify({
-      method: 'QR Code',
-      transactionId: `TXN-UPI-${crypto.randomInt(100000000, 1000000000)}`,
-      date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-    });
-
-    const updated = await sql`
-      UPDATE orders
-      SET "paymentStatus" = 'Paid', "paymentDetails" = ${paymentDetails}::jsonb
-      WHERE id = ${id}
-      RETURNING *
-    `;
-
-    if (updated.length === 0) {
+    const existingRows = await sql`SELECT * FROM orders WHERE id = ${id}`;
+    if (existingRows.length === 0) {
       res.status(404).json({ success: false, message: 'Order not found' });
       return;
     }
 
+    const order = existingRows[0];
+    const total = Math.max(0, Math.round(Number(order.totalAmount || 0)));
+    const existingDetails = parseJsonField<Record<string, any> | null>(order.paymentDetails, null) || {};
+    const existingPaid = Math.max(
+      0,
+      Math.min(total, Math.round(Number(existingDetails.paidAmount ?? (order.paymentStatus === 'Paid' ? total : 0))))
+    );
+    const remaining = Math.max(0, total - existingPaid);
+
+    const requestedAmount = req.body?.amount != null ? Number(req.body.amount) : remaining;
+    const collectAmount = Number.isFinite(requestedAmount) && requestedAmount > 0
+      ? Math.min(remaining, Math.round(requestedAmount))
+      : remaining;
+
+    const newPaid = Math.min(total, existingPaid + collectAmount);
+    const newBalance = Math.max(0, total - newPaid);
+    const newStatus = newPaid >= total && total > 0 ? 'Paid' : newPaid > 0 ? 'Partially Paid' : 'Pending';
+    const method = typeof req.body?.method === 'string' && req.body.method.trim()
+      ? req.body.method.trim()
+      : 'QR Code';
+
+    const prevTransactions = Array.isArray(existingDetails.transactions) ? existingDetails.transactions : [];
+    const txnId = `TXN-${crypto.randomInt(100000000, 1000000000)}`;
+    const nextTransactions = collectAmount > 0
+      ? [
+          ...prevTransactions,
+          {
+            id: txnId,
+            amount: collectAmount,
+            method,
+            type: newBalance === 0 ? (existingPaid > 0 ? 'balance' : 'full') : 'advance',
+            date: new Date().toISOString(),
+          },
+        ]
+      : prevTransactions;
+
+    const paymentDetails = JSON.stringify({
+      ...existingDetails,
+      method,
+      transactionId: txnId,
+      date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+      paidAmount: newPaid,
+      balanceAmount: newBalance,
+      totalAmount: total,
+      transactions: nextTransactions,
+    });
+
+    const updated = await sql`
+      UPDATE orders
+      SET "paymentStatus" = ${newStatus}, "paymentDetails" = ${paymentDetails}::jsonb
+      WHERE id = ${id}
+      RETURNING *
+    `;
+
     res.json({
       success: true,
-      message: 'Payment confirmed via QR code successfully',
+      message: newBalance === 0 ? 'Payment confirmed successfully' : 'Advance payment recorded',
       order: formatOrderRow(updated[0]),
     });
   } catch (err) {

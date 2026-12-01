@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { QrCode, FileText, Printer, Plus, RefreshCw, CheckCircle2, Trash2, X, ShoppingBag, CreditCard, Check, Banknote, Package, Search, AlertTriangle, Grid, ChevronRight } from 'lucide-react';
 import styles from './OfflineOrdersPage.module.css';
 import { API_BASE_URL, adminFetch } from '@/common/config/api';
@@ -46,6 +47,14 @@ interface PatternSnippet {
   image?: string;
 }
 
+interface PaymentTransaction {
+  id?: string;
+  amount: number;
+  method?: string;
+  type?: string;
+  date?: string;
+}
+
 interface Order {
   id: string;
   orderId: string;
@@ -57,9 +66,26 @@ interface Order {
   totalPieces: number;
   totalAmount: number;
   currentStage: string;
-  paymentStatus: 'Paid' | 'Pending';
+  paymentStatus: 'Paid' | 'Partially Paid' | 'Pending' | string;
+  paymentDetails?: {
+    method?: string;
+    paidAmount?: number;
+    balanceAmount?: number;
+    totalAmount?: number;
+    transactions?: PaymentTransaction[];
+  } | null;
   orderDate: string;
   items?: POSCartItem[];
+}
+
+function getOrderPaymentBreakdown(order: Order) {
+  const total = Math.max(0, Math.round(Number(order.totalAmount || 0)));
+  const rawPaid = order.paymentDetails?.paidAmount;
+  const paid = rawPaid != null
+    ? Math.max(0, Math.min(total, Math.round(Number(rawPaid))))
+    : (order.paymentStatus === 'Paid' ? total : 0);
+  const balance = Math.max(0, total - paid);
+  return { total, paid, balance };
 }
 
 export interface POSCartItem {
@@ -76,6 +102,7 @@ export interface POSCartItem {
 }
 
 export function OfflineOrdersPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [offlineOrders, setOfflineOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
@@ -96,6 +123,8 @@ export function OfflineOrdersPage() {
   const [phone, setPhone] = useState('');
   const [orgName, setOrgName] = useState('Walk-in Customer');
   const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'CASH' | 'CARD'>('UPI');
+  const [paymentOption, setPaymentOption] = useState<'FULL' | 'ADVANCE' | 'UNPAID'>('FULL');
+  const [advanceAmount, setAdvanceAmount] = useState<number>(0);
 
   // Cart State
   const [cartItems, setCartItems] = useState<POSCartItem[]>([]);
@@ -105,9 +134,28 @@ export function OfflineOrdersPage() {
   const [selectedColor, setSelectedColor] = useState<string>('');
   const [selectedPattern, setSelectedPattern] = useState<string>('');
   const [selectedSize, setSelectedSize] = useState<string>('');
+  const [sizeQtyMap, setSizeQtyMap] = useState<Record<string, number>>({});
   const [selectedQty, setSelectedQty] = useState<number>(1);
   const [selectedPrice, setSelectedPrice] = useState<number>(0);
   const [priceManuallyEdited, setPriceManuallyEdited] = useState<boolean>(false);
+
+  const openNewOrderModal = () => {
+    setCustomerName('');
+    setPhone('');
+    setOrgName('Walk-in Customer');
+    setCartItems([]);
+    setPaymentMethod('UPI');
+    setPaymentOption('FULL');
+    setAdvanceAmount(0);
+    setShowAddForm(true);
+  };
+
+  useEffect(() => {
+    if (searchParams.get('new')) {
+      openNewOrderModal();
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   // QR Modal Payment State
   const [posQrModalOpen, setPosQrModalOpen] = useState(false);
@@ -176,8 +224,12 @@ export function OfflineOrdersPage() {
     // Size variant check
     if (product.requiresSizes !== false && Array.isArray(product.sizes) && product.sizes.length > 0) {
       setSelectedSize(product.sizes[0]);
+      const initialMap: Record<string, number> = {};
+      product.sizes.forEach((sz) => { initialMap[sz] = 0; });
+      setSizeQtyMap(initialMap);
     } else {
       setSelectedSize('');
+      setSizeQtyMap({});
     }
   };
 
@@ -226,13 +278,14 @@ export function OfflineOrdersPage() {
       console.error('Failed to sync UPI settings:', err);
     }
 
-    const orderTotal = Number(order.totalAmount || 0);
-    const upiUrl = `upi://pay?pa=${activeVpa.trim()}&pn=${encodeURIComponent(activePayee.trim() || 'Teepresso')}&am=${orderTotal}&tn=Order_${order.orderId}&cu=INR`;
+    const { balance, total } = getOrderPaymentBreakdown(order);
+    const amountDue = balance > 0 ? balance : total;
+    const upiUrl = `upi://pay?pa=${activeVpa.trim()}&pn=${encodeURIComponent(activePayee.trim() || 'Teepresso')}&am=${amountDue}&tn=Order_${order.orderId}&cu=INR`;
     const qrImg = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(upiUrl)}`;
 
     setCurrentBillQr({
       billId: order.orderId,
-      totalAmount: orderTotal,
+      totalAmount: amountDue,
       upiUrl,
       qrImg,
       vpa: activeVpa,
@@ -241,19 +294,80 @@ export function OfflineOrdersPage() {
     setPosQrModalOpen(true);
   };
 
-  // Add Variant Item to Cart
+  const handleCollectBalanceCash = async (order: Order) => {
+    const { balance } = getOrderPaymentBreakdown(order);
+    if (balance <= 0) return;
+    setCreatingOrder(true);
+    try {
+      const res = await adminFetch(`${API_BASE_URL}/orders/${order.id}/confirm-payment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: balance, method: 'CASH' }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.order) {
+        setSelectedOrder(data.order);
+        fetchOfflineOrders();
+      } else {
+        alert(data.message || 'Failed to record balance payment');
+      }
+    } catch (err) {
+      console.error('Collect balance cash failed:', err);
+    } finally {
+      setCreatingOrder(false);
+    }
+  };
+
+  // Add Variant Item(s) to Cart (supports multi-size breakdown in one action)
   const handleAddToCart = (e: React.FormEvent) => {
     e.preventDefault();
     const prod = productsList.find(p => p.id === selectedProdId);
     if (!prod) return;
 
-    const qty = Number(selectedQty) > 0 ? Number(selectedQty) : 1;
+    const prodHasSizes = prod.requiresSizes !== false && Array.isArray(prod.sizes) && prod.sizes.length > 0;
+    const sizeEntries = prodHasSizes
+      ? Object.entries(sizeQtyMap)
+          .map(([sz, q]) => [sz, Math.max(0, Math.floor(Number(q) || 0))] as const)
+          .filter(([, q]) => q > 0)
+      : [];
+
+    if (prodHasSizes && sizeEntries.length === 0) {
+      alert('Please enter quantity for at least one size.');
+      return;
+    }
+
+    const batchQty = prodHasSizes
+      ? sizeEntries.reduce((sum, [, q]) => sum + q, 0)
+      : Math.max(1, Number(selectedQty) || 1);
+
     const rawSelectedPrice = Number(selectedPrice);
-    const fallbackPrice = getTierPrice(prod, qty);
+    const fallbackPrice = getTierPrice(prod, batchQty);
     const unitPrice = Number.isFinite(rawSelectedPrice) && rawSelectedPrice > 0 ? rawSelectedPrice : fallbackPrice;
 
     if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
       alert('Please enter a valid unit price greater than ₹0.');
+      return;
+    }
+
+    if (prodHasSizes) {
+      const newItems: POSCartItem[] = sizeEntries.map(([sz, q]) => ({
+        id: `item_${Date.now()}_${sz}_${Math.random().toString(36).substr(2, 4)}`,
+        productId: prod.id,
+        productName: prod.name,
+        category: prod.category,
+        color: selectedColor || '',
+        pattern: selectedPattern || '',
+        size: sz,
+        qty: q,
+        unitPrice,
+        lineTotal: q * unitPrice
+      }));
+      setCartItems(prev => [...prev, ...newItems]);
+      const resetMap: Record<string, number> = {};
+      (prod.sizes || []).forEach((sz) => { resetMap[sz] = 0; });
+      setSizeQtyMap(resetMap);
+      setPriceManuallyEdited(false);
+      setSelectedPrice(getTierPrice(prod, 1));
       return;
     }
 
@@ -265,9 +379,9 @@ export function OfflineOrdersPage() {
       color: selectedColor || '',
       pattern: selectedPattern || '',
       size: selectedSize || '',
-      qty,
+      qty: batchQty,
       unitPrice,
-      lineTotal: qty * unitPrice
+      lineTotal: batchQty * unitPrice
     };
 
     setCartItems(prev => [...prev, newItem]);
@@ -287,15 +401,24 @@ export function OfflineOrdersPage() {
     );
   });
 
-  // Cart Totals
+  // Cart Totals & Payment Calculation
   const grandTotal = cartItems.reduce((sum, item) => sum + item.lineTotal, 0);
   const totalPiecesCount = cartItems.reduce((sum, item) => sum + item.qty, 0);
+  const clampedAdvance = Math.max(0, Math.min(grandTotal, Math.round(Number(advanceAmount) || 0)));
+  const amountToCollectNow =
+    paymentOption === 'FULL'
+      ? grandTotal
+      : paymentOption === 'ADVANCE'
+        ? clampedAdvance
+        : 0;
+  const remainingBalance = Math.max(0, grandTotal - amountToCollectNow);
 
   // Selected Product Capabilities Check
   const selectedProd = productsList.find(p => p.id === selectedProdId);
   const hasColors = selectedProd ? (selectedProd.requiresColors !== false && Array.isArray(selectedProd.colors) && selectedProd.colors.length > 0) : false;
   const hasPatterns = selectedProd ? (selectedProd.requiresPatterns === true && Array.isArray(selectedProd.patterns) && selectedProd.patterns.length > 0) : false;
   const hasSizes = selectedProd ? (selectedProd.requiresSizes !== false && Array.isArray(selectedProd.sizes) && selectedProd.sizes.length > 0) : false;
+  const batchSelectedSizeQty = Object.values(sizeQtyMap).reduce((sum, q) => sum + Math.max(0, Number(q) || 0), 0);
 
   // Generate Payment QR for New Cart Order
   const handleGeneratePaymentQR = async () => {
@@ -305,6 +428,16 @@ export function OfflineOrdersPage() {
     }
     if (!customerName.trim()) {
       alert('Please enter Customer Name.');
+      return;
+    }
+
+    if (paymentOption === 'ADVANCE' && (clampedAdvance <= 0 || clampedAdvance >= grandTotal)) {
+      alert(`Please enter an advance amount between ₹1 and ₹${Math.max(1, grandTotal - 1)}.`);
+      return;
+    }
+
+    if (paymentOption === 'UNPAID') {
+      handleFinalizePOSOrder(false);
       return;
     }
 
@@ -335,12 +468,12 @@ export function OfflineOrdersPage() {
     }
 
     const billId = `POS-${Math.floor(100000 + Math.random() * 900000)}`;
-    const upiUrl = `upi://pay?pa=${activeVpa.trim()}&pn=${encodeURIComponent(activePayee.trim() || 'Teepresso')}&am=${grandTotal}&tn=POS-Bill-${billId}&cu=INR`;
+    const upiUrl = `upi://pay?pa=${activeVpa.trim()}&pn=${encodeURIComponent(activePayee.trim() || 'Teepresso')}&am=${amountToCollectNow}&tn=POS-Bill-${billId}&cu=INR`;
     const qrImg = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(upiUrl)}`;
 
     setCurrentBillQr({
       billId,
-      totalAmount: grandTotal,
+      totalAmount: amountToCollectNow,
       upiUrl,
       qrImg,
       vpa: activeVpa
@@ -348,21 +481,25 @@ export function OfflineOrdersPage() {
     setPosQrModalOpen(true);
   };
 
-  // Finalize Order or Confirm Pending Order Payment
+  // Finalize Order or Confirm Pending/Balance Order Payment
   const handleFinalizePOSOrder = async (isPaid: boolean) => {
     setCreatingOrder(true);
 
-    // Case A: Confirming payment for an existing pending order from QR Popup Modal
+    // Case A: Confirming payment for an existing pending/partially-paid order from QR Popup Modal
     if (currentBillQr?.pendingOrderId && isPaid) {
       try {
         const res = await adminFetch(`${API_BASE_URL}/orders/${currentBillQr.pendingOrderId}/confirm-payment`, {
-          method: 'POST'
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ amount: currentBillQr.totalAmount, method: 'QR Code' }),
         });
         const data = await res.json();
         if (res.ok && data.success) {
           setPosQrModalOpen(false);
           setCurrentBillQr(null);
-          setSelectedOrder(prev => prev ? { ...prev, paymentStatus: 'Paid' } : null);
+          if (data.order) {
+            setSelectedOrder(data.order);
+          }
           fetchOfflineOrders();
         } else {
           alert(data.message || 'Failed to confirm payment');
@@ -382,6 +519,12 @@ export function OfflineOrdersPage() {
     }).join(', ');
 
     const primaryCategory = cartItems[0]?.category || selectedProd?.category || 'General';
+    const paidNow = isPaid ? amountToCollectNow : 0;
+    const computedStatus = paidNow >= grandTotal && grandTotal > 0
+      ? 'Paid'
+      : paidNow > 0
+        ? 'Partially Paid'
+        : 'Pending';
 
     try {
       const res = await adminFetch(`${API_BASE_URL}/orders/offline`, {
@@ -395,7 +538,9 @@ export function OfflineOrdersPage() {
           category: primaryCategory,
           totalPieces: totalPiecesCount,
           totalAmount: grandTotal,
-          paymentStatus: isPaid ? 'Paid' : 'Pending',
+          paidAmount: paidNow,
+          paymentMethod,
+          paymentStatus: computedStatus,
           items: cartItems
         })
       });
@@ -408,6 +553,11 @@ export function OfflineOrdersPage() {
         setCustomerName('');
         setPhone('');
         setOrgName('Walk-in Customer');
+        setPaymentOption('FULL');
+        setAdvanceAmount(0);
+        if (data.order) {
+          setSelectedOrder(data.order);
+        }
         fetchOfflineOrders();
       } else {
         alert(data.message || 'Failed to save POS order');
@@ -439,7 +589,7 @@ export function OfflineOrdersPage() {
         </div>
         <div style={{ display: 'flex', gap: '12px' }}>
           <button
-            onClick={() => setShowAddForm(true)}
+            onClick={openNewOrderModal}
             style={{
               background: 'var(--color-primary)',
               color: '#FFFFFF',
@@ -523,18 +673,36 @@ export function OfflineOrdersPage() {
                         <td>{ord.totalPieces} Pcs</td>
                         <td style={{ fontWeight: 600, fontFamily: 'var(--font-mono)' }}>₹{Number(ord.totalAmount || 0).toLocaleString('en-IN')}</td>
                         <td>
-                          <span 
-                            style={{ 
-                              padding: '4px 8px', 
-                              borderRadius: '4px', 
-                              fontSize: '11px', 
-                              fontWeight: 600,
-                              backgroundColor: ord.paymentStatus === 'Paid' ? 'rgba(39, 174, 96, 0.15)' : 'rgba(230, 126, 34, 0.15)',
-                              color: ord.paymentStatus === 'Paid' ? '#27ae60' : '#e67e22'
-                            }}
-                          >
-                            {ord.paymentStatus}
-                          </span>
+                          {(() => {
+                            const { paid, balance } = getOrderPaymentBreakdown(ord);
+                            const isPaid = ord.paymentStatus === 'Paid';
+                            const isPartial = ord.paymentStatus === 'Partially Paid';
+                            return (
+                              <div>
+                                <span
+                                  style={{
+                                    padding: '4px 8px',
+                                    borderRadius: '4px',
+                                    fontSize: '11px',
+                                    fontWeight: 600,
+                                    backgroundColor: isPaid
+                                      ? 'rgba(39, 174, 96, 0.15)'
+                                      : isPartial
+                                        ? 'rgba(52, 152, 219, 0.16)'
+                                        : 'rgba(230, 126, 34, 0.15)',
+                                    color: isPaid ? '#27ae60' : isPartial ? '#2980b9' : '#e67e22'
+                                  }}
+                                >
+                                  {ord.paymentStatus}
+                                </span>
+                                {(isPartial || (balance > 0 && paid > 0)) && (
+                                  <div style={{ fontSize: '10px', color: 'var(--color-text-muted)', marginTop: '3px', fontFamily: 'var(--font-mono)' }}>
+                                    Paid ₹{paid.toLocaleString('en-IN')} • Bal ₹{balance.toLocaleString('en-IN')}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td>
                           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
@@ -548,7 +716,7 @@ export function OfflineOrdersPage() {
                               <FileText size={14} /> Receipt
                             </button>
 
-                            {ord.paymentStatus === 'Pending' && (
+                            {ord.paymentStatus !== 'Paid' && (
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -556,7 +724,7 @@ export function OfflineOrdersPage() {
                                 }}
                                 style={{ background: 'rgba(230, 126, 34, 0.2)', border: '1px solid rgba(230, 126, 34, 0.4)', color: '#e67e22', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer', display: 'inline-flex', gap: '4px', alignItems: 'center', fontSize: '11px', fontWeight: 600 }}
                               >
-                                <QrCode size={13} /> Collect QR
+                                <QrCode size={13} /> {ord.paymentStatus === 'Partially Paid' ? 'Collect Bal QR' : 'Collect QR'}
                               </button>
                             )}
                           </div>
@@ -619,26 +787,76 @@ export function OfflineOrdersPage() {
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--color-text-muted)' }}>Payment Status:</span>
-                  <span style={{ fontWeight: 600, color: selectedOrder.paymentStatus === 'Paid' ? '#27ae60' : '#e67e22' }}>{selectedOrder.paymentStatus}</span>
+                  <span style={{ fontWeight: 600, color: selectedOrder.paymentStatus === 'Paid' ? '#27ae60' : selectedOrder.paymentStatus === 'Partially Paid' ? '#2980b9' : '#e67e22' }}>{selectedOrder.paymentStatus}</span>
                 </div>
+                {(() => {
+                  const { total, paid, balance } = getOrderPaymentBreakdown(selectedOrder);
+                  return (
+                    <>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: 'var(--color-text-muted)' }}>Amount Received:</span>
+                        <span style={{ fontWeight: 600, fontFamily: 'var(--font-mono)', color: '#27ae60' }}>₹{paid.toLocaleString('en-IN')}</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: 'var(--color-text-muted)' }}>Balance Due:</span>
+                        <span style={{ fontWeight: 700, fontFamily: 'var(--font-mono)', color: balance > 0 ? '#e67e22' : 'var(--color-text-title)' }}>
+                          ₹{balance.toLocaleString('en-IN')} {balance === 0 && total > 0 ? '(Settled)' : ''}
+                        </span>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
 
-              {/* Pending Order QR Callout Banner */}
-              {selectedOrder.paymentStatus === 'Pending' && (
-                <div className={styles.noPrint} style={{ backgroundColor: 'rgba(230, 126, 34, 0.12)', border: '1px solid rgba(230, 126, 34, 0.3)', borderRadius: '6px', padding: '14px', marginBottom: '20px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 700, color: '#e67e22', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <AlertTriangle size={15} /> Payment Pending (₹{Number(selectedOrder.totalAmount || 0).toLocaleString('en-IN')})
+              {Array.isArray(selectedOrder.items) && selectedOrder.items.length > 0 && (
+                <div style={{ marginBottom: '16px', padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--color-canvas-bg)', border: '1px solid var(--color-border)' }}>
+                  <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: '6px', textTransform: 'uppercase' }}>Items Breakdown</div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px' }}>
+                    {selectedOrder.items.map((it, idx) => (
+                      <div key={it.id || idx} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                        <span style={{ color: 'var(--color-text-title)' }}>
+                          {it.productName} {[it.color, it.pattern, it.size].filter(Boolean).length ? `(${[it.color, it.pattern, it.size].filter(Boolean).join(' / ')})` : ''}
+                        </span>
+                        <span style={{ fontWeight: 700, fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap' }}>
+                          {it.qty} × ₹{Number(it.unitPrice || 0).toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                    ))}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenOrderQrModal(selectedOrder)}
-                    className="erp-btn-primary"
-                    style={{ padding: '8px 14px', fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', cursor: 'pointer', marginTop: '4px' }}
-                  >
-                    <QrCode size={14} /> Open QR
-                  </button>
                 </div>
               )}
+
+              {/* Pending / Balance Order Callout Banner */}
+              {selectedOrder.paymentStatus !== 'Paid' && (() => {
+                const { balance } = getOrderPaymentBreakdown(selectedOrder);
+                const due = balance > 0 ? balance : Number(selectedOrder.totalAmount || 0);
+                return (
+                  <div className={styles.noPrint} style={{ backgroundColor: 'rgba(230, 126, 34, 0.12)', border: '1px solid rgba(230, 126, 34, 0.3)', borderRadius: '6px', padding: '14px', marginBottom: '20px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <div style={{ fontSize: '12px', fontWeight: 700, color: '#e67e22', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <AlertTriangle size={15} /> {selectedOrder.paymentStatus === 'Partially Paid' ? 'Balance Due' : 'Payment Pending'} (₹{due.toLocaleString('en-IN')})
+                    </div>
+                    <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenOrderQrModal(selectedOrder)}
+                        className="erp-btn-primary"
+                        style={{ flex: 1, padding: '8px 12px', fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', cursor: 'pointer' }}
+                      >
+                        <QrCode size={14} /> Collect via QR
+                      </button>
+                      <button
+                        type="button"
+                        disabled={creatingOrder}
+                        onClick={() => handleCollectBalanceCash(selectedOrder)}
+                        className="erp-btn-secondary"
+                        style={{ flex: 1, padding: '8px 12px', fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', cursor: 'pointer' }}
+                      >
+                        <Banknote size={14} /> Collect Cash
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Tax Breakdown */}
               <div style={{ backgroundColor: 'var(--color-surface-hover)', padding: '16px', borderRadius: '6px', border: '1px solid var(--color-border)' }}>
@@ -893,32 +1111,54 @@ export function OfflineOrdersPage() {
                         </div>
                       )}
 
-                      {/* Size Pills */}
+                      {/* Multi-Size Quantity Matrix */}
                       {hasSizes && (
                         <div>
-                          <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: '6px', textTransform: 'uppercase' }}>Size Option</label>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                            {(selectedProd.sizes || ['S', 'M', 'L', 'XL', 'XXL']).map(sz => {
-                              const isSelected = selectedSize === sz;
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                            <label style={{ fontSize: '10px', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>
+                              Size Quantities (Enter qty per size)
+                            </label>
+                            {batchSelectedSizeQty > 0 && (
+                              <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--color-primary-light)', fontFamily: 'var(--font-mono)' }}>
+                                Selected: {batchSelectedSizeQty} pcs
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(72px, 1fr))', gap: '6px' }}>
+                            {(selectedProd?.sizes || ['S', 'M', 'L', 'XL', 'XXL']).map(sz => {
+                              const qtyVal = sizeQtyMap[sz] || 0;
                               return (
-                                <button
-                                  type="button"
+                                <div
                                   key={sz}
-                                  onClick={() => setSelectedSize(sz)}
                                   style={{
-                                    padding: '4px 10px',
-                                    borderRadius: '4px',
-                                    minWidth: '36px',
-                                    backgroundColor: isSelected ? 'var(--color-primary)' : 'var(--color-canvas-bg)',
-                                    border: isSelected ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
-                                    color: isSelected ? '#ffffff' : 'var(--color-text-title)',
-                                    fontSize: '11px',
-                                    fontWeight: 700,
-                                    cursor: 'pointer'
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    alignItems: 'center',
+                                    padding: '4px 6px',
+                                    borderRadius: '6px',
+                                    border: qtyVal > 0 ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
+                                    backgroundColor: qtyVal > 0 ? 'rgba(5, 122, 120, 0.08)' : 'var(--color-canvas-bg)',
                                   }}
                                 >
-                                  {sz}
-                                </button>
+                                  <span style={{ fontSize: '10px', fontWeight: 700, color: 'var(--color-text-title)', marginBottom: '3px' }}>{sz}</span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={qtyVal === 0 ? '' : qtyVal}
+                                    placeholder="0"
+                                    onChange={e => {
+                                      const v = Math.max(0, parseInt(e.target.value, 10) || 0);
+                                      const nextMap = { ...sizeQtyMap, [sz]: v };
+                                      setSizeQtyMap(nextMap);
+                                      const nextTotal = Object.values(nextMap).reduce((s, n) => s + Math.max(0, Number(n) || 0), 0);
+                                      if (!priceManuallyEdited && selectedProd) {
+                                        setSelectedPrice(getTierPrice(selectedProd, Math.max(1, nextTotal)));
+                                      }
+                                    }}
+                                    className={styles.formInput}
+                                    style={{ width: '100%', textAlign: 'center', fontWeight: 700, padding: '3px 4px', fontSize: '12px' }}
+                                  />
+                                </div>
                               );
                             })}
                           </div>
@@ -926,27 +1166,29 @@ export function OfflineOrdersPage() {
                       )}
 
                       {/* Qty & Price Inputs */}
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: '12px', alignItems: 'end', marginTop: '4px' }}>
-                        <div>
-                          <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: '4px' }}>Qty (Pcs)</label>
-                          <input
-                            type="number"
-                            min="1"
-                            value={selectedQty}
-                            onChange={e => {
-                              const nextQty = Math.max(1, parseInt(e.target.value, 10) || 1);
-                              setSelectedQty(nextQty);
-                              if (!priceManuallyEdited && selectedProd) {
-                                setSelectedPrice(getTierPrice(selectedProd, nextQty));
-                              }
-                            }}
-                            className={styles.formInput}
-                            style={{ textAlign: 'center', fontWeight: 700, padding: '6px 8px' }}
-                          />
-                        </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: hasSizes ? '1fr auto' : '1fr 1fr auto', gap: '12px', alignItems: 'end', marginTop: '4px' }}>
+                        {!hasSizes && (
+                          <div>
+                            <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: '4px' }}>Qty (Pcs)</label>
+                            <input
+                              type="number"
+                              min="1"
+                              value={selectedQty}
+                              onChange={e => {
+                                const nextQty = Math.max(1, parseInt(e.target.value, 10) || 1);
+                                setSelectedQty(nextQty);
+                                if (!priceManuallyEdited && selectedProd) {
+                                  setSelectedPrice(getTierPrice(selectedProd, nextQty));
+                                }
+                              }}
+                              className={styles.formInput}
+                              style={{ textAlign: 'center', fontWeight: 700, padding: '6px 8px' }}
+                            />
+                          </div>
+                        )}
 
                         <div>
-                          <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: '4px' }}>Price (₹)</label>
+                          <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: '4px' }}>Unit Price (₹)</label>
                           <input
                             type="number"
                             min="1"
@@ -966,7 +1208,7 @@ export function OfflineOrdersPage() {
                           className="erp-btn-primary"
                           style={{ padding: '8px 16px', fontSize: '12px', fontWeight: 700, cursor: 'pointer', height: '36px', whiteSpace: 'nowrap' }}
                         >
-                          + Add Item
+                          {hasSizes ? `+ Add${batchSelectedSizeQty > 0 ? ` (${batchSelectedSizeQty} pcs)` : ' Sizes'}` : '+ Add Item'}
                         </button>
                       </div>
 
@@ -1030,58 +1272,121 @@ export function OfflineOrdersPage() {
                 <div style={{ backgroundColor: 'var(--color-surface-hover)', padding: '16px', borderRadius: '8px', border: '1px solid var(--color-border)', marginTop: '16px' }}>
                   
                   <div style={{ marginBottom: '12px' }}>
-                    <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: '6px', textTransform: 'uppercase' }}>Payment Mode</label>
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      <button
-                        type="button"
-                        onClick={() => setPaymentMethod('UPI')}
-                        style={{
-                          flex: 1,
-                          padding: '8px',
-                          borderRadius: '6px',
-                          border: paymentMethod === 'UPI' ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
-                          backgroundColor: paymentMethod === 'UPI' ? 'rgba(5, 122, 120, 0.15)' : 'var(--color-canvas-bg)',
-                          color: 'var(--color-text-title)',
-                          fontWeight: 600,
-                          fontSize: '11px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: '4px',
-                          cursor: 'pointer'
-                        }}
-                      >
-                        <QrCode size={13} /> Dynamic UPI QR
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setPaymentMethod('CASH')}
-                        style={{
-                          flex: 1,
-                          padding: '8px',
-                          borderRadius: '6px',
-                          border: paymentMethod === 'CASH' ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
-                          backgroundColor: paymentMethod === 'CASH' ? 'rgba(5, 122, 120, 0.15)' : 'var(--color-canvas-bg)',
-                          color: 'var(--color-text-title)',
-                          fontWeight: 600,
-                          fontSize: '11px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: '4px',
-                          cursor: 'pointer'
-                        }}
-                      >
-                        <Banknote size={13} /> Cash Counter
-                      </button>
+                    <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: '6px', textTransform: 'uppercase' }}>Payment Collection</label>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      {([
+                        { id: 'FULL', label: 'Full Pay' },
+                        { id: 'ADVANCE', label: 'Advance' },
+                        { id: 'UNPAID', label: 'Unpaid' },
+                      ] as const).map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setPaymentOption(opt.id);
+                            if (opt.id === 'ADVANCE' && advanceAmount <= 0 && grandTotal > 1) {
+                              setAdvanceAmount(Math.round(grandTotal * 0.5));
+                            }
+                          }}
+                          style={{
+                            flex: 1,
+                            padding: '6px 8px',
+                            borderRadius: '6px',
+                            border: paymentOption === opt.id ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
+                            backgroundColor: paymentOption === opt.id ? 'rgba(5, 122, 120, 0.15)' : 'var(--color-canvas-bg)',
+                            color: 'var(--color-text-title)',
+                            fontWeight: 600,
+                            fontSize: '11px',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
                     </div>
+
+                    {paymentOption === 'ADVANCE' && (
+                      <div style={{ marginTop: '8px', display: 'grid', gridTemplateColumns: '1fr auto', gap: '8px', alignItems: 'center' }}>
+                        <input
+                          type="number"
+                          min="1"
+                          max={Math.max(1, grandTotal - 1)}
+                          value={advanceAmount || ''}
+                          placeholder="Advance ₹"
+                          onChange={e => setAdvanceAmount(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+                          className={styles.formInput}
+                          style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, padding: '6px 8px' }}
+                        />
+                        <span style={{ fontSize: '11px', color: '#e67e22', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                          Bal: ₹{remainingBalance.toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
+                  {paymentOption !== 'UNPAID' && (
+                    <div style={{ marginBottom: '12px' }}>
+                      <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: '6px', textTransform: 'uppercase' }}>Payment Mode</label>
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        <button
+                          type="button"
+                          onClick={() => setPaymentMethod('UPI')}
+                          style={{
+                            flex: 1,
+                            padding: '8px',
+                            borderRadius: '6px',
+                            border: paymentMethod === 'UPI' ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
+                            backgroundColor: paymentMethod === 'UPI' ? 'rgba(5, 122, 120, 0.15)' : 'var(--color-canvas-bg)',
+                            color: 'var(--color-text-title)',
+                            fontWeight: 600,
+                            fontSize: '11px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '4px',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          <QrCode size={13} /> Dynamic UPI QR
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setPaymentMethod('CASH')}
+                          style={{
+                            flex: 1,
+                            padding: '8px',
+                            borderRadius: '6px',
+                            border: paymentMethod === 'CASH' ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
+                            backgroundColor: paymentMethod === 'CASH' ? 'rgba(5, 122, 120, 0.15)' : 'var(--color-canvas-bg)',
+                            color: 'var(--color-text-title)',
+                            fontWeight: 600,
+                            fontSize: '11px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '4px',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          <Banknote size={13} /> Cash Counter
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div style={{ borderTop: '1px solid var(--color-border)', paddingTop: '12px', marginBottom: '16px' }}>
-                    <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>VPA: <strong style={{ color: 'var(--color-text-title)' }}>{merchantUpiVpa}</strong></div>
-                    <div style={{ fontSize: '22px', fontWeight: 800, color: 'var(--color-text-title)', marginTop: '4px' }}>
-                      Total Due: <span style={{ color: 'var(--color-primary-light)', fontFamily: 'var(--font-mono)' }}>₹{grandTotal.toLocaleString('en-IN')}</span>
+                    <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
+                      Bill Total: <strong style={{ color: 'var(--color-text-title)', fontFamily: 'var(--font-mono)' }}>₹{grandTotal.toLocaleString('en-IN')}</strong>
+                      {paymentOption !== 'UNPAID' && paymentMethod === 'UPI' && (
+                        <span> • VPA: <strong style={{ color: 'var(--color-text-title)' }}>{merchantUpiVpa}</strong></span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: '20px', fontWeight: 800, color: 'var(--color-text-title)', marginTop: '4px' }}>
+                      {paymentOption === 'ADVANCE' ? 'Collect Advance: ' : paymentOption === 'UNPAID' ? 'Pay Later (Due): ' : 'Total Due: '}
+                      <span style={{ color: 'var(--color-primary-light)', fontFamily: 'var(--font-mono)' }}>
+                        ₹{(paymentOption === 'UNPAID' ? grandTotal : amountToCollectNow).toLocaleString('en-IN')}
+                      </span>
                     </div>
                   </div>
 
@@ -1093,8 +1398,20 @@ export function OfflineOrdersPage() {
                       className="erp-btn-primary"
                       style={{ width: '100%', padding: '12px', fontSize: '13px', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', cursor: (cartItems.length === 0 || !customerName.trim()) ? 'not-allowed' : 'pointer' }}
                     >
-                      {paymentMethod === 'UPI' ? <QrCode size={16} /> : <CheckCircle2 size={16} />}
-                      <span>{paymentMethod === 'UPI' ? 'Generate UPI Payment QR' : 'Complete Cash Sale'}</span>
+                      {paymentOption === 'UNPAID' ? (
+                        <CheckCircle2 size={16} />
+                      ) : paymentMethod === 'UPI' ? (
+                        <QrCode size={16} />
+                      ) : (
+                        <CheckCircle2 size={16} />
+                      )}
+                      <span>
+                        {paymentOption === 'UNPAID'
+                          ? 'Save Unpaid Order'
+                          : paymentMethod === 'UPI'
+                            ? (paymentOption === 'ADVANCE' ? 'Generate Advance UPI QR' : 'Generate UPI Payment QR')
+                            : (paymentOption === 'ADVANCE' ? 'Record Advance Cash & Save' : 'Complete Cash Sale')}
+                      </span>
                     </button>
 
                     <button
