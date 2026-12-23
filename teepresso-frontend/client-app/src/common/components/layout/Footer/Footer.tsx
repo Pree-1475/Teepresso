@@ -55,6 +55,7 @@ export function Footer() {
               <li><Link href="/how-it-works">How It Works</Link></li>
               <li><Link href="/faq">FAQ & Assistance</Link></li>
               <li><Link href="/my-orders">Track Order</Link></li>
+              <li><Link href="/contact">Contact Us</Link></li>
             </ul>
           </div>
 
@@ -81,8 +82,11 @@ export function Footer() {
             &copy; {currentYear} Teepresso. All rights reserved.
           </p>
           <div className={styles.legalLinks}>
-            <Link href="/faq#privacy">Privacy Policy</Link>
-            <Link href="/faq#terms">Terms of Service</Link>
+            <Link href="/terms">Terms &amp; Conditions</Link>
+            <Link href="/refund-policy">Refund &amp; Cancellation Policy</Link>
+            <Link href="/shipping-policy">Shipping Policy</Link>
+            <Link href="/privacy-policy">Privacy Policy</Link>
+            <Link href="/contact">Contact Us</Link>
           </div>
         </div>
       </div>

@@ -566,6 +566,12 @@ export function CheckoutPage() {
             <p style={{ textAlign: 'center', fontSize: '0.85rem', color: '#6b7280', marginTop: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
               <ShieldCheck size={15} /> Secured by Razorpay (UPI, Cards, Netbanking &amp; Wallets)
             </p>
+            <p style={{ textAlign: 'center', fontSize: '0.78rem', color: '#6b7280', marginTop: '8px', lineHeight: 1.5 }}>
+              By paying, you agree to our{' '}
+              <Link to="/terms" style={{ color: '#482719', textDecoration: 'underline' }}>Terms &amp; Conditions</Link>{' '}
+              and{' '}
+              <Link to="/refund-policy" style={{ color: '#482719', textDecoration: 'underline' }}>No-Refund &amp; No-Cancellation Policy</Link>.
+            </p>
           </div>
 
         </form>

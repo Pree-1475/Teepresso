@@ -16,6 +16,13 @@ import CheckoutPage from '@/features/checkout/CheckoutPage';
 import IndustriesPage from '@/features/catalog/IndustriesPage';
 import HowItWorksPage from '@/features/support/HowItWorksPage';
 import FAQPage from '@/features/support/FAQPage';
+import {
+  ContactPage,
+  PrivacyPolicyPage,
+  RefundPolicyPage,
+  ShippingPolicyPage,
+  TermsPage,
+} from '@/features/support/LegalPages';
 import MyOrdersPage from '@/features/tracking/MyOrdersPage';
 import ApproveMockupPage from '@/features/tracking/ApproveMockupPage';
 import LoginPage from '@/features/auth/LoginPage';
@@ -43,6 +50,11 @@ export function App() {
               <Route path="/industries" element={<IndustriesPage />} />
               <Route path="/how-it-works" element={<HowItWorksPage />} />
               <Route path="/faq" element={<FAQPage />} />
+              <Route path="/terms" element={<TermsPage />} />
+              <Route path="/refund-policy" element={<RefundPolicyPage />} />
+              <Route path="/shipping-policy" element={<ShippingPolicyPage />} />
+              <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+              <Route path="/contact" element={<ContactPage />} />
               <Route path="/my-orders" element={<MyOrdersPage />} />
               <Route path="/track-order" element={<Navigate to="/my-orders" replace />} />
               <Route path="/approve-mockup" element={<ApproveMockupPage />} />
