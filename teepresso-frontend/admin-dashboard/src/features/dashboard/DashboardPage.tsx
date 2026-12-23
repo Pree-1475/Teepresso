@@ -13,7 +13,7 @@ import {
   ArrowRight
 } from 'lucide-react';
 import styles from './DashboardPage.module.css';
-import { API_BASE_URL } from '@/common/config/api';
+import { API_BASE_URL, adminFetch } from '@/common/config/api';
 
 export function DashboardPage() {
   const navigate = useNavigate();
@@ -31,9 +31,9 @@ export function DashboardPage() {
   useEffect(() => {
     setLoading(true);
     Promise.all([
-      fetch(`${API_BASE_URL}/orders`).then(r => r.json()).catch(() => ({})),
-      fetch(`${API_BASE_URL}/products`).then(r => r.json()).catch(() => ({})),
-      fetch(`${API_BASE_URL}/customers`).then(r => r.json()).catch(() => ({}))
+      adminFetch(`${API_BASE_URL}/orders`).then(r => r.json()).catch(() => ({})),
+      adminFetch(`${API_BASE_URL}/products`).then(r => r.json()).catch(() => ({})),
+      adminFetch(`${API_BASE_URL}/customers`).then(r => r.json()).catch(() => ({}))
     ]).then(([orderData, productData, customerData]) => {
       const orders = orderData.success && Array.isArray(orderData.orders) ? orderData.orders : [];
       const products = productData.success && Array.isArray(productData.products) ? productData.products : [];

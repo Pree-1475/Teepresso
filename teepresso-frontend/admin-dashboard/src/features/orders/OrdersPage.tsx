@@ -48,6 +48,7 @@ interface Order {
   isUrgent: boolean;
   paymentStatus: string;
   paymentDetails: any;
+  razorpayOrderId?: string | null;
   mockupUrl: string;
   mockupStatus: string;
   notes: string;
@@ -378,7 +379,7 @@ export function OrdersPage() {
                   <option value="All">All Payments</option>
                   <option value="Paid">Paid</option>
                   <option value="Pending">Pending</option>
-                  <option value="Partial Deposit">Partial Deposit</option>
+                  <option value="Partially Paid">Partially Paid</option>
                 </select>
               </div>
 
@@ -632,9 +633,35 @@ export function OrdersPage() {
                     >
                       <option value="Pending">Pending</option>
                       <option value="Paid">Paid</option>
-                      <option value="Partial Deposit">Partial Deposit</option>
+                      <option value="Partially Paid">Partially Paid</option>
                     </select>
                   </div>
+                  {selectedOrder.paymentDetails && (
+                    <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed var(--color-border)', fontSize: '11.5px', color: 'var(--color-text-muted)', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                      {selectedOrder.paymentDetails.method && (
+                        <div><strong>Method:</strong> {selectedOrder.paymentDetails.method}</div>
+                      )}
+                      {(selectedOrder.paymentDetails.razorpayPaymentId || selectedOrder.paymentDetails.transactionId) && (
+                        <div><strong>Payment ID:</strong> {selectedOrder.paymentDetails.razorpayPaymentId || selectedOrder.paymentDetails.transactionId}</div>
+                      )}
+                      {(selectedOrder.razorpayOrderId || selectedOrder.paymentDetails.razorpayOrderId) && (
+                        <div><strong>Razorpay Order:</strong> {selectedOrder.razorpayOrderId || selectedOrder.paymentDetails.razorpayOrderId}</div>
+                      )}
+                      {selectedOrder.paymentDetails.paidAmount !== undefined && (
+                        <div>
+                          <strong>Paid:</strong> ₹{Number(selectedOrder.paymentDetails.paidAmount || 0).toLocaleString('en-IN')}
+                          {Number(selectedOrder.paymentDetails.balanceAmount || 0) > 0 && (
+                            <> • <strong>Balance:</strong> ₹{Number(selectedOrder.paymentDetails.balanceAmount).toLocaleString('en-IN')}</>
+                          )}
+                        </div>
+                      )}
+                      {selectedOrder.paymentDetails.lastFailure?.reason && selectedOrder.paymentStatus !== 'Paid' && (
+                        <div style={{ color: '#b91c1c' }}>
+                          <strong>Last Attempt Failed:</strong> {selectedOrder.paymentDetails.lastFailure.reason}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 

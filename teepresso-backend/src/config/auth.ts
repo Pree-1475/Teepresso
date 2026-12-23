@@ -95,6 +95,9 @@ function getJwtKey(): Buffer | string {
   if (envSecret) {
     return envSecret;
   }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('JWT_SECRET environment variable must be configured in production');
+  }
   return crypto
     .createHash('sha256')
     .update((process.env.DATABASE_URL || 'local-dev') + ':teepresso-jwt-v1')
