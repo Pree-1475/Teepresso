@@ -3,29 +3,13 @@ import { Request, Response } from 'express';
 import { sql } from '../../../config/db.js';
 import { isStaffRole, timingSafeEqualStrings } from '../../../config/auth.js';
 import { processImageUpload, processVoiceNoteUpload, ValidationError } from '../../../config/storageService.js';
-import { productsDatabase } from '../../products/models/productModel.js';
-
-const parseJsonField = <T>(val: unknown, fallback: T): T => {
-  if (val === null || val === undefined) return fallback;
-  if (typeof val === 'string') {
-    try {
-      return JSON.parse(val) as T;
-    } catch {
-      return fallback;
-    }
-  }
-  return val as T;
-};
-
-const formatOrderRow = (order: any) => ({
-  ...order,
-  isUrgent: Boolean(order.isUrgent),
-  hasWatermark: Boolean(order.hasWatermark),
-  whatsappNotificationSent: Boolean(order.whatsappNotificationSent),
-  items: parseJsonField<any[]>(order.items, []),
-  dispatchDetails: parseJsonField<Record<string, any>>(order.dispatchDetails, {}),
-  paymentDetails: parseJsonField<Record<string, any> | null>(order.paymentDetails, null),
-});
+import {
+  formatOrderRow,
+  normalizePhoneCompact,
+  parseJsonField,
+  prepareAuthoritativeOnlineOrder,
+  processOrderItemsAssets,
+} from '../services/orderPricing.js';
 
 const formatRedactedProofOrder = (order: any) => ({
   id: order.id,
@@ -42,9 +26,6 @@ const formatRedactedProofOrder = (order: any) => ({
   hasWatermark: Boolean(order.hasWatermark),
   items: parseJsonField<any[]>(order.items, []),
 });
-
-const normalizePhoneCompact = (phone: unknown): string =>
-  typeof phone === 'string' ? phone.trim().replace(/[\s\-()]+/g, '') : '';
 
 const isAuthorizedForOrderProof = (
   req: Request,
@@ -79,64 +60,6 @@ const isAuthorizedForOrderProof = (
   return { authorized: false, isStaff: false };
 };
 
-const resolveAuthoritativeUnitPrice = (
-  product: { startingPrice: number; tiers?: unknown },
-  qty: number
-): number => {
-  const tiersRaw = parseJsonField<Array<{ minQty: number; price: number }>>(product.tiers, []);
-  if (Array.isArray(tiersRaw) && tiersRaw.length > 0) {
-    const validTiers = tiersRaw
-      .map((t) => ({ minQty: Number(t.minQty || 0), price: Number(t.price || 0) }))
-      .filter((t) => Number.isFinite(t.price) && t.price > 0)
-      .sort((a, b) => a.minQty - b.minQty);
-
-    if (validTiers.length > 0) {
-      let matched = validTiers[0];
-      for (const tier of validTiers) {
-        if (qty >= tier.minQty) {
-          matched = tier;
-        }
-      }
-      return Math.round(matched.price);
-    }
-  }
-
-  return Math.round(Number(product.startingPrice || 0));
-};
-
-const processOrderItemsAssets = async (items: any[], voicePrefix: string): Promise<any[]> => {
-  return Promise.all(
-    items.map(async (rawItem: any) => {
-      const item = { ...rawItem };
-      if (item.placements && typeof item.placements === 'object') {
-        const updatedPlacements: Record<string, any> = { ...item.placements };
-        for (const key of Object.keys(updatedPlacements)) {
-          const placement = updatedPlacements[key];
-          if (placement && placement.previewUrl) {
-            updatedPlacements[key] = {
-              ...placement,
-              previewUrl: await processImageUpload(placement.previewUrl, 'mockups', 'ord'),
-            };
-          }
-        }
-        item.placements = updatedPlacements;
-      }
-
-      if (item.voiceNote) {
-        item.voiceNote = await processVoiceNoteUpload(item.voiceNote, voicePrefix);
-      }
-      if (item.artwork && typeof item.artwork === 'object' && item.artwork.voiceNote) {
-        item.artwork = {
-          ...item.artwork,
-          voiceNote: await processVoiceNoteUpload(item.artwork.voiceNote, voicePrefix),
-        };
-      }
-
-      return item;
-    })
-  );
-};
-
 export const getOrdersController = async (_req: Request, res: Response): Promise<void> => {
   try {
     const orders = await sql`SELECT * FROM orders ORDER BY "createdAt" DESC`;
@@ -149,10 +72,11 @@ export const getOrdersController = async (_req: Request, res: Response): Promise
 
 export const getMyOrdersController = async (req: Request, res: Response): Promise<void> => {
   try {
+    const userId = typeof req.user?.id === 'string' ? req.user.id.trim() : '';
     const userEmail = typeof req.user?.email === 'string' ? req.user.email.trim().toLowerCase() : '';
     const userPhone = normalizePhoneCompact(req.user?.phone);
 
-    if (!userEmail && !userPhone) {
+    if (!userId && !userEmail && !userPhone) {
       res.json({ success: true, orders: [] });
       return;
     }
@@ -160,6 +84,8 @@ export const getMyOrdersController = async (req: Request, res: Response): Promis
     const orders = await sql`
       SELECT * FROM orders
       WHERE (
+        (${userId} <> '' AND "userId" = ${userId})
+        OR
         (${userEmail} <> '' AND LOWER(TRIM(COALESCE(email, ''))) = ${userEmail})
         OR
         (
@@ -681,135 +607,11 @@ export const trackOrderController = async (req: Request, res: Response): Promise
 
 export const createOrderController = async (req: Request, res: Response): Promise<void> => {
   try {
-    const {
-      customerName,
-      email,
-      phone,
-      orgName,
-      orgType,
-      productName,
-      category,
-      isUrgent,
-      deliveryAddress,
-      notes,
-      voiceNote,
-      voiceNoteDuration,
-      items: rawItems,
-    } = req.body;
-
-    if (!Array.isArray(rawItems) || rawItems.length === 0) {
-      res.status(400).json({ success: false, message: 'Order must include at least one item' });
-      return;
-    }
-
-    // Build authoritative product catalog map (fallback catalog overlaid with live DB products)
-    const productCatalogMap = new Map<string, { id: string; startingPrice: number; tiers?: unknown }>();
-    for (const p of productsDatabase) {
-      productCatalogMap.set(p.id, { id: p.id, startingPrice: p.startingPrice, tiers: p.tiers });
-    }
-    try {
-      const dbProducts = await sql`SELECT id, "startingPrice", tiers FROM products`;
-      for (const p of dbProducts) {
-        productCatalogMap.set(p.id, {
-          id: p.id,
-          startingPrice: Number(p.startingPrice || 0),
-          tiers: p.tiers,
-        });
-      }
-    } catch (catalogErr) {
-      console.warn('⚠️ Falling back to static catalog for order price lookup:', catalogErr);
-    }
-
-    // Validate quantities and calculate authoritative item prices
-    let computedTotalPieces = 0;
-    let subtotal = 0;
-    const pricedItems: any[] = [];
-
-    for (const rawItem of rawItems) {
-      const qty = Number(rawItem?.totalPieces ?? rawItem?.quantity ?? 0);
-      if (!Number.isFinite(qty) || qty <= 0 || !Number.isInteger(qty)) {
-        res.status(400).json({ success: false, message: 'Each order item must have a positive integer quantity' });
-        return;
-      }
-
-      const lookupId = rawItem?.productId || rawItem?.id;
-      const catalogProduct = lookupId ? productCatalogMap.get(String(lookupId)) : undefined;
-
-      let authoritativeUnitPrice = 0;
-      if (catalogProduct) {
-        authoritativeUnitPrice = resolveAuthoritativeUnitPrice(catalogProduct, qty);
-      }
-
-      if (authoritativeUnitPrice <= 0) {
-        const clientUnitPrice = Number(rawItem?.unitPrice);
-        if (!Number.isFinite(clientUnitPrice) || clientUnitPrice <= 0) {
-          res.status(400).json({
-            success: false,
-            message: `Valid positive unitPrice is required for item '${rawItem?.productName || lookupId || 'unknown'}'`,
-          });
-          return;
-        }
-        authoritativeUnitPrice = Math.round(clientUnitPrice);
-      }
-
-      const authoritativeLineTotal = Math.round(authoritativeUnitPrice * qty);
-      computedTotalPieces += qty;
-      subtotal += authoritativeLineTotal;
-
-      pricedItems.push({
-        ...rawItem,
-        productId: rawItem.productId ?? (catalogProduct ? catalogProduct.id : rawItem.id),
-        totalPieces: qty,
-        quantity: qty,
-        unitPrice: authoritativeUnitPrice,
-        totalPrice: authoritativeLineTotal,
-      });
-    }
-
-    const processedItems = await processOrderItemsAssets(pricedItems, 'online_item');
-
-    let finalVoiceNoteUrl: string | null = null;
-    if (voiceNote) {
-      finalVoiceNoteUrl = await processVoiceNoteUpload(voiceNote, 'online');
-    }
-
-    const urgentFlag = Boolean(isUrgent);
-    const urgentSurcharge = urgentFlag ? Math.round(subtotal * 0.2) : 0;
-    const authoritativeTotalAmount = subtotal + urgentSurcharge;
-
-    const orderId = `TP-${new Date().getFullYear()}-${crypto.randomInt(1000, 10000)}`;
-    const dateStr = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    const deliveryDate = new Date();
-    deliveryDate.setDate(deliveryDate.getDate() + (urgentFlag ? 4 : 7));
-    const deliveryStr = deliveryDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    const id = `ord_${crypto.randomUUID()}`;
-    const approvalToken = crypto.randomBytes(24).toString('hex');
-
-    const finalCustomerName =
-      typeof customerName === 'string' && customerName.trim()
-        ? customerName.trim()
-        : req.user?.name || 'Online Customer';
-    const finalEmail =
-      typeof email === 'string' && email.trim()
-        ? email.trim().toLowerCase()
-        : (req.user?.email || '').trim().toLowerCase();
-    const finalPhone =
-      typeof phone === 'string' && phone.trim()
-        ? phone.trim()
-        : req.user?.phone || '';
-
-    const dispatchDetailsObj = {
-      pieceCountVerified: false,
-      qualityPassed: false,
-      shippingLabelGenerated: false,
-      invoiceGenerated: false,
-      shippingPartner: '',
-      trackingNumber: '',
-    };
+    const prepared = await prepareAuthoritativeOnlineOrder(req.body, req.user);
 
     const inserted = await sql`
       INSERT INTO orders (
-        id, "orderId", "customerName", email, phone, "orgName", "orgType",
+        id, "orderId", "userId", "customerName", email, phone, "orgName", "orgType",
         "productName", category, "totalPieces", "totalAmount", "orderDate",
         "estimatedDelivery", "currentStage", "isUrgent", "paymentStatus",
         "paymentDetails", "mockupUrl", "mockupStatus", "softCopyUrl",
@@ -817,18 +619,17 @@ export const createOrderController = async (req: Request, res: Response): Promis
         "deliveryAddress", "approvalToken", notes, items,
         "voiceNoteUrl", "voiceNoteDuration"
       ) VALUES (
-        ${id}, ${orderId}, ${finalCustomerName}, ${finalEmail}, ${finalPhone},
-        ${orgName || 'Individual / Society'}, ${orgType || 'Online Order'},
-        ${productName || processedItems[0]?.productName || 'Custom Group Order'},
-        ${category || processedItems[0]?.category || 'General'},
-        ${computedTotalPieces}, ${authoritativeTotalAmount}, ${dateStr},
-        ${deliveryStr}, 'Order Placed', ${urgentFlag}, 'Pending',
+        ${prepared.id}, ${prepared.orderId}, ${prepared.userId}, ${prepared.customerName}, ${prepared.email}, ${prepared.phone},
+        ${prepared.orgName}, ${prepared.orgType},
+        ${prepared.productName}, ${prepared.category},
+        ${prepared.totalPieces}, ${prepared.totalAmount}, ${prepared.orderDate},
+        ${prepared.estimatedDelivery}, 'Order Placed', ${prepared.isUrgent}, 'Pending',
         ${null}, 'https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&q=80&w=250',
         'Pending Editing', ${null}, true, false,
-        ${JSON.stringify(dispatchDetailsObj)}::jsonb,
-        ${deliveryAddress || null}, ${approvalToken}, ${notes || 'Online Order'},
-        ${JSON.stringify(processedItems)}::jsonb,
-        ${finalVoiceNoteUrl}, ${voiceNoteDuration ? Number(voiceNoteDuration) : null}
+        ${JSON.stringify(prepared.dispatchDetailsObj)}::jsonb,
+        ${prepared.deliveryAddress}, ${prepared.approvalToken}, ${prepared.notes},
+        ${JSON.stringify(prepared.items)}::jsonb,
+        ${prepared.voiceNoteUrl}, ${prepared.voiceNoteDuration}
       )
       RETURNING *
     `;

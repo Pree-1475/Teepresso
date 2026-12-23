@@ -41,6 +41,8 @@ model Order {
   isUrgent                 Boolean  @default(false)
   paymentStatus            String   @default("Pending")
   paymentDetails           Json?
+  razorpayOrderId          String?
+  userId                   String?
   mockupUrl                String?
   mockupStatus             String?
   revisionNote             String?

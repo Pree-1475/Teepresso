@@ -16,20 +16,52 @@ import sizeRoutes from './features/categories/routes/sizeRoutes.js';
 import patternRoutes from './features/categories/routes/patternRoutes.js';
 import settingsRoutes from './features/settings/routes/settingsRoutes.js';
 import comboRoutes from './features/combos/routes/comboRoutes.js';
+import paymentRoutes from './features/payments/routes/paymentRoutes.js';
+import { razorpayWebhookController } from './features/payments/controllers/paymentController.js';
 
 const app = express();
 
-// Safe CORS configuration: reflect Origin (or explicit allowlist) instead of wildcard '*' with credentials
+// Restrict CORS to explicit allowlist with credentials; otherwise allow non-credentialed Bearer token requests without reflecting arbitrary origins
 const allowedOrigins = process.env.CORS_ORIGINS
   ? process.env.CORS_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean)
   : null;
 
-app.use(cors({
-  origin: allowedOrigins && allowedOrigins.length > 0 ? allowedOrigins : true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin'],
-  credentials: true
-}));
+if (config.env === 'production' && (!allowedOrigins || allowedOrigins.length === 0)) {
+  console.warn('⚠️ CORS_ORIGINS is not set in production; disabling credentialed origin reflection.');
+}
+
+app.use(cors(
+  allowedOrigins && allowedOrigins.length > 0
+    ? {
+        origin: (origin, callback) => {
+          if (!origin || allowedOrigins.includes(origin)) {
+            callback(null, true);
+          } else {
+            callback(new Error('Origin not allowed by CORS'));
+          }
+        },
+        methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin'],
+        credentials: true
+      }
+    : {
+        origin: '*',
+        methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin'],
+        credentials: false
+      }
+));
+
+// Razorpay webhook must be parsed as raw bytes before express.json() so HMAC signature verification sees exact request bytes
+app.post(
+  `${config.apiPrefix}/payments/webhook`,
+  express.raw({ type: 'application/json', limit: '2mb' }),
+  async (req, res, next) => {
+    await ensureDbInitialized();
+    next();
+  },
+  razorpayWebhookController
+);
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
@@ -64,6 +96,7 @@ app.use(`${config.apiPrefix}/sizes`, sizeRoutes);
 app.use(`${config.apiPrefix}/patterns`, patternRoutes);
 app.use(`${config.apiPrefix}/settings`, settingsRoutes);
 app.use(`${config.apiPrefix}/combos`, comboRoutes);
+app.use(`${config.apiPrefix}/payments`, paymentRoutes);
 
 // 4. Start Server IMMEDIATELY on process.env.PORT
 const startServer = (portToTry: number) => {

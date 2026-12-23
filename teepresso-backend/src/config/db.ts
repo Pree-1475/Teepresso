@@ -123,6 +123,8 @@ const runInitNeonDatabase = async (): Promise<void> => {
       "isUrgent" BOOLEAN DEFAULT false,
       "paymentStatus" VARCHAR(50) DEFAULT 'Pending',
       "paymentDetails" JSONB,
+      "razorpayOrderId" VARCHAR(100),
+      "userId" VARCHAR(100),
       "mockupUrl" TEXT,
       "mockupStatus" VARCHAR(100),
       "revisionNote" TEXT,
@@ -147,6 +149,10 @@ const runInitNeonDatabase = async (): Promise<void> => {
   await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS "approvalToken" VARCHAR(128);`;
   await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS "orgName" VARCHAR(255);`;
   await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS "orgType" VARCHAR(100);`;
+  await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS "razorpayOrderId" VARCHAR(100);`;
+  await sql`CREATE INDEX IF NOT EXISTS idx_orders_razorpay_order_id ON orders ("razorpayOrderId");`;
+  await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS "userId" VARCHAR(100);`;
+  await sql`CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders ("userId");`;
 
   // 4. Inventory Table
   await sql`

@@ -2,9 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useCart } from '@/features/cart/context/CartContext';
 import { useAuth } from '@/features/auth/context/AuthContext';
-import { CheckCircle, ShieldCheck, ArrowLeft, Mic, Lock, X, LogIn, UserPlus } from 'lucide-react';
+import { CheckCircle, ShieldCheck, ArrowLeft, Mic, Lock, X, LogIn, UserPlus, CreditCard } from 'lucide-react';
 import styles from './CheckoutPage.module.css';
 import { API_BASE_URL, customerFetch, getCustomerToken } from '@/common/config/api';
+import { openRazorpayCheckout } from './utils/razorpay';
 
 export function CheckoutPage() {
   const navigate = useNavigate();
@@ -30,6 +31,12 @@ export function CheckoutPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [orderComplete, setOrderComplete] = useState(false);
   const [confirmedOrderId, setConfirmedOrderId] = useState<string>('');
+  const [confirmedPaymentId, setConfirmedPaymentId] = useState<string>('');
+  const [pendingOrder, setPendingOrder] = useState<{
+    id: string;
+    orderId: string;
+    signatureKey: string;
+  } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Login / Register Modal Gate State (when guest clicks Confirm & Submit Order)
@@ -77,12 +84,17 @@ export function CheckoutPage() {
       return;
     }
 
-    setIsSubmitting(true);
-    setErrorMessage(null);
-
     const activeName = (overrideUser?.name || customerInfo.name).trim();
     const activeEmail = (overrideUser?.email || customerInfo.email).trim();
     const activePhone = (overrideUser?.phone || customerInfo.phone).trim();
+    const digitsOnlyPhone = activePhone.replace(/\D/g, '');
+    if (digitsOnlyPhone.length < 10) {
+      setErrorMessage('Please enter a valid 10-digit mobile number before proceeding to payment.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setErrorMessage(null);
 
     // Format all multi-item cart entries cleanly for database JSONB storage
     const formattedItems = cart.items.map(item => {
@@ -151,26 +163,43 @@ export function CheckoutPage() {
       ? `${customNotes.trim()}${isUrgent ? ' [URGENT PROCESSING REQUESTED]' : ''}`
       : `Online Order placed via Storefront Checkout. ${isUrgent ? '[URGENT PROCESSING REQUESTED]' : ''}`;
 
-    const payload = {
-      customerName: activeName,
-      email: activeEmail,
-      phone: activePhone,
-      orgName: customerInfo.organization.trim() || 'Individual',
-      orgType: 'Individual',
-      productName: cart.items.length === 1 ? cart.items[0].name : `${cart.items[0].name} (+${cart.items.length - 1} more items)`,
-      category: cart.items[0]?.category || 'Bulk Order',
-      totalPieces,
-      totalAmount: grandTotal,
+    const fullAddress = `${deliveryInfo.address}, ${deliveryInfo.city}, ${deliveryInfo.state} - ${deliveryInfo.pincode}`;
+    const checkoutSignatureKey = JSON.stringify({
+      items: cart.items.map(i => ({ id: i.id, qty: i.totalItemQuantity, price: i.totalItemPrice })),
       isUrgent,
-      items: formattedItems,
-      deliveryAddress: `${deliveryInfo.address}, ${deliveryInfo.city}, ${deliveryInfo.state} - ${deliveryInfo.pincode}`,
-      notes: notesContent,
-      voiceNote: orderVoiceNote,
-      voiceNoteDuration: orderVoiceNoteDuration
-    };
+      fullAddress,
+      activeName,
+      activeEmail,
+      activePhone,
+      org: customerInfo.organization.trim(),
+      notes: customNotes.trim(),
+    });
+
+    const reuseExistingOrder =
+      pendingOrder && pendingOrder.signatureKey === checkoutSignatureKey ? pendingOrder.id : null;
+
+    const payload = reuseExistingOrder
+      ? { existingOrderId: reuseExistingOrder }
+      : {
+          customerName: activeName,
+          email: activeEmail,
+          phone: activePhone,
+          orgName: customerInfo.organization.trim() || 'Individual',
+          orgType: 'Individual',
+          productName: cart.items.length === 1 ? cart.items[0].name : `${cart.items[0].name} (+${cart.items.length - 1} more items)`,
+          category: cart.items[0]?.category || 'Bulk Order',
+          totalPieces,
+          totalAmount: grandTotal,
+          isUrgent,
+          items: formattedItems,
+          deliveryAddress: fullAddress,
+          notes: notesContent,
+          voiceNote: orderVoiceNote,
+          voiceNoteDuration: orderVoiceNoteDuration
+        };
 
     try {
-      const res = await customerFetch(`${API_BASE_URL}/orders/create`, {
+      const createRes = await customerFetch(`${API_BASE_URL}/payments/create-order`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -179,25 +208,80 @@ export function CheckoutPage() {
         body: JSON.stringify(payload)
       });
 
-      if (res.status === 401) {
+      if (createRes.status === 401) {
         setErrorMessage('Your session expired. Please sign in again to place your order.');
         setAuthError(null);
         setShowAuthModal(true);
         return;
       }
 
-      const data = await res.json().catch(() => ({}));
+      const createData = await createRes.json().catch(() => ({}));
+      if (!createRes.ok || !createData.success || !createData.order || !createData.razorpayOrder || !createData.keyId) {
+        setErrorMessage(createData.message || 'Failed to initiate payment order.');
+        return;
+      }
 
-      if (res.ok && data.success && data.order) {
-        setConfirmedOrderId(data.order.orderId || data.order.id);
+      const createdOrder = createData.order;
+      setPendingOrder({
+        id: createdOrder.id,
+        orderId: createdOrder.orderId || createdOrder.id,
+        signatureKey: checkoutSignatureKey,
+      });
+
+      const rpResponse = await openRazorpayCheckout({
+        key: createData.keyId,
+        amount: createData.razorpayOrder.amount,
+        currency: createData.razorpayOrder.currency || 'INR',
+        name: 'Teepresso',
+        description: `Order ${createdOrder.orderId || createdOrder.id}`,
+        order_id: createData.razorpayOrder.id,
+        prefill: {
+          name: activeName,
+          email: activeEmail,
+          contact: activePhone,
+        },
+        notes: {
+          orderId: createdOrder.orderId || createdOrder.id,
+        },
+        theme: {
+          color: '#482719',
+        },
+      });
+
+      const verifyRes = await customerFetch(`${API_BASE_URL}/payments/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          orderId: createdOrder.id,
+          razorpay_order_id: rpResponse.razorpay_order_id,
+          razorpay_payment_id: rpResponse.razorpay_payment_id,
+          razorpay_signature: rpResponse.razorpay_signature,
+        }),
+      });
+
+      const verifyData = await verifyRes.json().catch(() => ({}));
+      if (verifyRes.ok && verifyData.success) {
+        setConfirmedOrderId(verifyData.order?.orderId || createdOrder.orderId || createdOrder.id);
+        setConfirmedPaymentId(rpResponse.razorpay_payment_id);
+        setPendingOrder(null);
         setOrderComplete(true);
         clearCart();
       } else {
-        setErrorMessage(data.message || 'Failed to submit order to database.');
+        setErrorMessage(
+          verifyData.message ||
+            `Payment was submitted (${rpResponse.razorpay_payment_id}), but verification failed. Please check My Orders or contact support.`
+        );
       }
-    } catch (err) {
-      console.error('Checkout API error:', err);
-      setErrorMessage('Network error while placing order. Please try again.');
+    } catch (err: any) {
+      if (err?.message === 'PAYMENT_DISMISSED') {
+        setErrorMessage('Payment window closed before completing payment. Your items are still in your cart—click Pay to try again.');
+      } else {
+        console.error('Checkout payment error:', err);
+        setErrorMessage(err?.message || 'Payment could not be completed. Please try again.');
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -268,9 +352,15 @@ export function CheckoutPage() {
     return (
       <div className={styles.pageContainer} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '60vh', padding: '24px', textAlign: 'center' }}>
         <CheckCircle size={80} color="#10b981" style={{ margin: '0 auto 24px auto', display: 'block' }} />
-        <h1 style={{ marginBottom: '16px', fontSize: 'clamp(24px, 5vw, 32px)', lineHeight: '1.2' }}>Order Confirmed!<br/>({confirmedOrderId})</h1>
-        <p style={{ color: '#666', marginBottom: '32px', maxWidth: '400px', margin: '0 auto 32px auto', lineHeight: '1.5' }}>
-          Thank you for choosing Teepresso. We have received your order details and saved it to your account.
+        <h1 style={{ marginBottom: '16px', fontSize: 'clamp(24px, 5vw, 32px)', lineHeight: '1.2' }}>Order &amp; Payment Confirmed!<br/>({confirmedOrderId})</h1>
+        <p style={{ color: '#666', marginBottom: '32px', maxWidth: '420px', margin: '0 auto 32px auto', lineHeight: '1.5' }}>
+          Thank you for choosing Teepresso. Your payment is verified and your order is now in our production queue.
+          {confirmedPaymentId && (
+            <>
+              <br/><br/>
+              <span style={{ fontSize: '0.85rem', color: '#4b5563' }}>Payment Ref: <strong>{confirmedPaymentId}</strong></span>
+            </>
+          )}
           <br/><br/>
           Our design team will review your specs and send proofing mockups shortly.
         </p>
@@ -466,10 +556,15 @@ export function CheckoutPage() {
             </div>
 
             <button type="submit" className={styles.submitBtn} disabled={isSubmitting}>
-              {isSubmitting ? 'Submitting Order...' : 'Confirm & Submit Order'} <ShieldCheck size={20} />
+              {isSubmitting
+                ? 'Opening Razorpay...'
+                : pendingOrder
+                  ? `Retry Payment ₹${grandTotal.toLocaleString('en-IN')}`
+                  : `Pay ₹${grandTotal.toLocaleString('en-IN')} Securely`}{' '}
+              <CreditCard size={20} />
             </button>
-            <p style={{ textAlign: 'center', fontSize: '0.85rem', color: '#6b7280', marginTop: '16px' }}>
-              Saved directly to your customer account and linked with production queue.
+            <p style={{ textAlign: 'center', fontSize: '0.85rem', color: '#6b7280', marginTop: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+              <ShieldCheck size={15} /> Secured by Razorpay (UPI, Cards, Netbanking &amp; Wallets)
             </p>
           </div>
 
